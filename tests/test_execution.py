@@ -284,3 +284,39 @@ def test_account_interest_gap_beyond_three_cents_still_stops():
     broker.account=lambda:{'id':'account','cash':'1923.55','accrued_fees':'5.2711'}
     with pytest.raises(SafetyStop,match='Unexplained broker cash'):
         Executor(Ledger(MemoryStore(state)),broker).run()
+
+
+def _sweep(net='0',qty='0.18'):
+    return {'id':'swp-nov','activity_type':'INT','activity_sub_type':'SWP','date':'2026-11-30',
+            'net_amount':net,'qty':qty,'symbol':'SWEEPFDIC','description':'November 2026 Sweep'}
+
+def test_sweep_interest_with_zero_net_amount_books_qty_once():
+    # 2026-11-30: Alpaca credited 0.18 sweep interest as net_amount 0, qty 0.18.
+    store=MemoryStore(seeded());l=Ledger(store);t=l.acquire()
+    sync_activities(l,t,[_sweep()]);sync_activities(l,t,[_sweep()])
+    assert Decimal(store.read()['portfolios']['reserve']['cash'])==Decimal('100.18')
+    # Alpaca later filling net_amount with the same dollars is not new cash.
+    sync_activities(l,t,[_sweep(net='0.18')])
+    assert Decimal(store.read()['portfolios']['reserve']['cash'])==Decimal('100.18')
+
+def test_sweep_interest_already_ingested_as_zero_is_repaired():
+    s=seeded();s['activity_ids']=['swp-nov']
+    store=MemoryStore(s);l=Ledger(store);t=l.acquire()
+    sync_activities(l,t,[_sweep()])
+    assert Decimal(store.read()['portfolios']['reserve']['cash'])==Decimal('100.18')
+    assert store.read()['activity_ids'].count('swp-nov')==1
+
+def test_sweep_interest_repays_reserve_debt_and_zero_sweep_is_noop():
+    s=seeded();s['portfolios']['reserve'].update(cash='0',debt='0.67')
+    store=MemoryStore(s);l=Ledger(store);t=l.acquire()
+    sync_activities(l,t,[_sweep(qty='0')])
+    assert store.read()['portfolios']['reserve']['debt']=='0.67'
+    sync_activities(l,t,[_sweep()])
+    assert Decimal(store.read()['portfolios']['reserve']['debt'])==Decimal('0.49')
+
+def test_sweep_interest_reversal_or_subcent_stops():
+    store=MemoryStore(seeded());l=Ledger(store);t=l.acquire()
+    sync_activities(l,t,[_sweep()])
+    with pytest.raises(SafetyStop,match='reversed'):sync_activities(l,t,[_sweep(qty='0.10')])
+    with pytest.raises(SafetyStop,match='Invalid sweep'):
+        sync_activities(l,t,[dict(_sweep(qty='0.005'),id='swp-2')])

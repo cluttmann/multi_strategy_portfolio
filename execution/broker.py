@@ -74,6 +74,18 @@ class AlpacaBroker:
             token=nxt
 
 
+def sweep_interest_amount(activity):
+    """FDIC sweep interest: net_amount when Alpaca fills it, else qty dollars."""
+    net=dec(activity.get('net_amount') or 0)
+    if net!=0:return net
+    if activity.get('symbol') not in (None,'SWEEPFDIC'):
+        raise SafetyStop(f"Unexpected sweep symbol: {activity['id']}")
+    amount=dec(activity.get('qty') or 0)
+    if amount<0 or amount!=amount.quantize(Decimal('.01')):
+        raise SafetyStop(f"Invalid sweep interest amount: {activity['id']}")
+    return amount
+
+
 def sync_activities(ledger,token,activities,marks=None):
     """Account cash events go to an explicit reserve, never guessed sleeve income.
 
@@ -86,8 +98,21 @@ def sync_activities(ledger,token,activities,marks=None):
         for a in activities:
             validate_daily_activity_identity(s,a)
             aid=a['id']
-            if aid in seen: continue
             typ=a.get('activity_type')
+            sweep=typ=='INT' and a.get('activity_sub_type')=='SWP'
+            if aid in seen and not sweep: continue
+            if sweep:
+                # Alpaca posts FDIC sweep interest with net_amount "0" and the
+                # dollars in qty (2026-11-30: qty 0.18, cash +0.18). Book the
+                # increment once; earlier syncs booked these as 0.
+                booked=s.setdefault('sweep_interest',{})
+                prior=dec(booked.get(aid,a['net_amount'] if aid in seen else 0))
+                amt=sweep_interest_amount(a)-prior
+                if amt<0:raise SafetyStop(f'Sweep interest reversed: {aid}')
+                booked[aid]=text(prior+amt)
+                if amt==0:
+                    if aid not in seen:seen.add(aid);s.setdefault('activity_ids',[]).append(aid)
+                    continue
             if typ=='FILL':
                 if a.get('order_id') not in owners:
                     raise SafetyStop(f"Unattributed broker fill: {aid}")
@@ -95,6 +120,7 @@ def sync_activities(ledger,token,activities,marks=None):
                 # Named account cash events remain in reserve; this is explicit
                 # centralized cash attribution, not fabricated record-date shares.
                 if typ in {'FEE','CFEE'}:amt=settle_fee(s,a)
+                elif sweep:pass
                 elif typ=='INT':amt=settle_account_fee(s,a)
                 else:amt=dec(a['net_amount'])
                 r=s['portfolios']['reserve']; net=dec(r['cash'])-dec(r['debt'])+amt
@@ -119,8 +145,9 @@ def sync_activities(ledger,token,activities,marks=None):
 
             else:
                 raise SafetyStop(f"Unresolved broker activity {typ}: {aid}")
-            seen.add(aid)
-            s.setdefault('activity_ids',[]).append(aid)
+            if aid not in seen:
+                seen.add(aid)
+                s.setdefault('activity_ids',[]).append(aid)
         # Keep an overlap window. Older history is retained in immutable events.
         if activities:
             dated=[a.get('transaction_time') or (a.get('date','')+'T00:00:00Z') for a in activities]
