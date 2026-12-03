@@ -276,12 +276,25 @@ def test_account_interest_matches_despite_cent_drift_from_fee_model():
     assert abs(totals(store.read())[1]-Decimal('1923.65'))<Decimal('0.01')
 
 
-def test_account_interest_gap_beyond_three_cents_still_stops():
+def test_account_interest_gap_beyond_three_cents_is_absorbed_and_reported():
+    # Until 2026-12-03 this stopped every run. Positions match and no order is
+    # open, so the cash-only drift is booked to the reserve and reported.
     state=seeded();state['env']='live'
     state['portfolios']['reserve']['cash']='1924.3428'
     state['account_fee_tracker']={'accrued_fees':'4.5586','pending':'4.54'}
     broker=FakeBroker()
     broker.account=lambda:{'id':'account','cash':'1923.55','accrued_fees':'5.2711'}
+    store=MemoryStore(state)
+    Executor(Ledger(store),broker).run()
+    assert store.read()['cash_adjustments'][-1]['amount']=='-0.7928'
+
+
+def test_account_cash_gap_above_the_drift_cap_still_stops():
+    state=seeded();state['env']='live'
+    state['portfolios']['reserve']['cash']='1924.3428'
+    state['account_fee_tracker']={'accrued_fees':'4.5586','pending':'4.54'}
+    broker=FakeBroker()
+    broker.account=lambda:{'id':'account','cash':'1900.00','accrued_fees':'5.2711'}
     with pytest.raises(SafetyStop,match='Unexplained broker cash'):
         Executor(Ledger(MemoryStore(state)),broker).run()
 

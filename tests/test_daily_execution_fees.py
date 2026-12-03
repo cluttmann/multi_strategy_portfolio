@@ -115,7 +115,7 @@ def test_unmatched_cash_keeps_target_visible_without_charging_any_portfolio():
 
 @pytest.mark.parametrize('change', [
     {'order_id': 'manual'}, {'side': 'unknown'}, {'qty': '0'}, {'qty': '-1'},
-    {'price': '0'}, {'price': 'NaN'}, {'transaction_time': '2027-01-02T15:00:00Z'},
+    {'price': '0'}, {'price': 'NaN'},  # 2027 fills: test_cash_drift (unmodeled, not a stop)
     {'transaction_time': '2026-10-02T15:00:00'}, {'transaction_time': 'bad'},
 ])
 def test_invalid_or_unowned_fill_proof_fails_before_any_fee_write(change):
@@ -319,7 +319,6 @@ def test_upgrade_cannot_guess_coverage_of_new_date_legacy_provisions():
 
 
 @pytest.mark.parametrize('event', [
-    receipt('bad-date', 'REG', '-.03', date='2027-01-02'),
     receipt('no-date', 'REG', '-.03', date=None),
     receipt('invalid-date', 'REG', '-.03', date='2026-10-32'),
     receipt('credit', 'REG', '.03'),
