@@ -8,6 +8,11 @@ from .ledger import SafetyStop, dec, text, reconcile_state, TERMINAL
 from .fees import (accrue_regulatory_fees, accrue_account_fees, settle_fee,
                    settle_account_fee, validate_daily_activity_identity)
 from .timestamps import parse_timestamp
+from .drift import absorb_cash_drift
+
+
+def positions_snapshot(positions):
+    return sorted((p['symbol'],str(dec(p['qty']))) for p in positions)
 
 def definitive_order_rejection(error):
     """Only a broker JSON response to the order POST proves no order was made.
@@ -174,7 +179,8 @@ class Executor:
                 self.ledger.record(token,i,order)
         s=self.ledger.store.read()
         active_cids={r['client_order_id'] for r in (s.get('active') or {}).get('orders',[]) if not r.get('never_submitted') and not r.get('no_order_proven')}
-        unknown=[o['id'] for o in self.broker.open_orders() if o['client_order_id'] not in active_cids]
+        open_now=self.broker.open_orders()
+        unknown=[o['id'] for o in open_now if o['client_order_id'] not in active_cids]
         if unknown: raise SafetyStop(f'Unmanaged open broker orders: {unknown}')
         # Replay with overlap to catch late same-day settlement/cash entries.
         through=parse_timestamp(s['activity_through'])
@@ -190,7 +196,13 @@ class Executor:
         if account['id']!=s['account_id']: raise SafetyStop('Wrong broker account')
         accrue_regulatory_fees(self.ledger,token,activities,account['cash'])
         accrue_account_fees(self.ledger,token,account)
-        return reconcile_state(self.ledger.store.read(),self.broker.positions(),account['cash'])
+        final_positions=self.broker.positions()
+        # Typed models first; whatever cent-level cash-only drift remains with
+        # identical positions and no open orders is booked to the reserve
+        # within hard caps (execution/drift.py). Bigger gaps still stop below.
+        if positions_snapshot(final_positions)==positions_snapshot(positions):
+            absorb_cash_drift(self.ledger,token,final_positions,account,open_orders=open_now)
+        return reconcile_state(self.ledger.store.read(),final_positions,account['cash'])
 
     def run(self,plan=None,builder=None,interrupt_builder=None):
         t=self.ledger.acquire()

@@ -13,10 +13,26 @@ def incident_key(error):
     return f'{type(error).__name__}:'+ '; '.join(parts)
 
 
-def failure_transition(previous,error):
+REMIND_SECONDS=6*3600
+
+
+def failure_transition(previous,error,now=None):
+    """Notify on a new incident and again every six hours while it persists.
+
+    2026-11-30..12-03: one Telegram message, then 400 failed runs in silence,
+    because a persisting incident was never reported again.
+    """
     key=incident_key(error)
     same=previous.get('active') and previous.get('key')==key
-    return {'active':True,'key':key,'count':previous.get('count',0)+1 if same else 1},not same
+    state={'active':True,'key':key,'count':previous.get('count',0)+1 if same else 1}
+    last=previous.get('notified_at') if same else None
+    if not same:notify=True
+    elif now is None:notify=False
+    else:notify=last is None or now-last>=REMIND_SECONDS  # pre-reminder incidents remind once now
+    state['notified_at']=now if notify else last
+    if 'first_at' in previous and same:state['first_at']=previous['first_at']
+    else:state['first_at']=now
+    return state,notify
 
 
 def success_transition(previous):
@@ -46,7 +62,8 @@ class FirestoreIncidentGate:
         @firestore.transactional
         def update(tx):
             snap=self.ref.get(transaction=tx)
-            state,notify=failure_transition(snap.to_dict() if snap.exists else {},error)
+            import time
+            state,notify=failure_transition(snap.to_dict() if snap.exists else {},error,now=time.time())
             tx.set(self.ref,state)
             return notify
         return update(self.db.transaction())

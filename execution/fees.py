@@ -56,6 +56,20 @@ def _fill_fact(fill,owners,portfolios):
             'price':exact(price),'transaction_time':stamp.isoformat()}
 
 
+def _after_schedule(fill):
+    """Fills past DAILY_END are not modeled (no rates inferred), never a stop.
+
+    Before 2026-12-03 such a fill raised 'Unsupported regulatory fee fill date'
+    on every run: the January annual rebalance would have stopped at its first
+    sell. Unmodeled fee withholding is cent-level cash drift (execution.drift).
+    """
+    try:
+        stamp=parse_timestamp(fill['transaction_time'])
+    except (KeyError,ValueError,TypeError):
+        return False
+    return stamp.astimezone(NY).date().isoformat()>DAILY_END
+
+
 def _new_day():
     return {'policy':DAILY_POLICY,'fills':{},'raw':{k:'0' for k in FEE_TYPES},
             'target':{k:'0' for k in FEE_TYPES},
@@ -140,14 +154,21 @@ def accrue_account_fees(ledger,token,account):
     if not tracker or 'accrued_fees' not in account:return False
     current=dec(account['accrued_fees']);previous=dec(tracker['accrued_fees'])
     difference=dec(account['cash'])-totals(state)[1]
-    if current<previous:
-        if abs(difference)>dec('.02'):return False
-        def reset(s):
-            ledger.check(s,token)
-            if s.get('account_fee_tracker')!=tracker:raise RuntimeError('Fee tracker changed')
-            s['account_fee_tracker']['accrued_fees']=text(current)
-        ledger.store.mutate('account_fee_cycle',reset)
-        return True
+    cycle_reset=current<previous
+    if cycle_reset:
+        if abs(difference)<=dec('.02'):
+            def reset(s):
+                ledger.check(s,token)
+                if s.get('account_fee_tracker')!=tracker:raise RuntimeError('Fee tracker changed')
+                s['account_fee_tracker']['accrued_fees']=text(current)
+            ledger.store.mutate('account_fee_cycle',reset)
+            return True
+        # Alpaca charged the monthly INT/MGN receipt, restarted accrued_fees at
+        # zero and has already withheld part of the new cycle from cash
+        # (2026-12-01..03: tracker 5.98, broker 0.28, cash 0.25 lower). The old
+        # code only reset when cash matched, which it never did again, so every
+        # run stopped. The new cycle's accrual counts from zero.
+        previous=Decimal(0)
     delta=current-previous
     if delta<=0 or difference>=-dec('.02'):return False
     charge=(-difference).quantize(dec('.01'),rounding=ROUND_HALF_UP)
@@ -161,6 +182,10 @@ def accrue_account_fees(ledger,token,account):
         ledger.check(s,token)
         if s.get('account_fee_tracker')!=tracker or totals(s)[1]!=totals(state)[1]:
             raise RuntimeError('Account fee accrual state changed')
+        if cycle_reset:
+            s['account_fee_tracker'].setdefault('cycles',[]).append(
+                {'previous_accrued_fees':tracker['accrued_fees'],'restarted_at':text(current)})
+            del s['account_fee_tracker']['cycles'][:-24]
         reserve=s['portfolios']['reserve'];net=dec(reserve['cash'])-dec(reserve['debt'])-charge
         reserve['cash']=text(max(Decimal(0),net));reserve['debt']=text(max(Decimal(0),-net))
         s['account_fee_tracker']['accrued_fees']=text(current)
@@ -248,6 +273,9 @@ def accrue_regulatory_fees(ledger,token,activities,broker_cash):
         if (fill.get('activity_type') in {'FEE','CFEE'} and
                 fill.get('activity_sub_type') in FEE_TYPES):
             proof=_receipt_proof(fill);date=proof['date']
+            # Past the documented schedule the receipt books as plain cash
+            # (settle_fee); any intraday withholding is cash drift.
+            if date>DAILY_END:continue
             if date>=DAILY_START:
                 if date>DAILY_END or dec(proof['amount'])<0:
                     raise SafetyStop('Unsupported regulatory fee receipt date or reversal')
@@ -263,6 +291,7 @@ def accrue_regulatory_fees(ledger,token,activities,broker_cash):
         if fill.get('activity_type')!='FILL':continue
         # Existing legacy rows lack full immutable facts; preserve their replay.
         if fill.get('id') in legacy_seen:continue
+        if _after_schedule(fill):continue
         fact=_fill_fact(fill,owners,portfolios);aid=fill['id'];date=fact['date']
         if aid in seen:
             if seen[aid]!=fact:raise SafetyStop('Conflicting regulatory fee fill identity')
@@ -338,8 +367,9 @@ def settle_fee(state,activity):
     if _known_receipt(state.get('regulatory_fee_days',{}),activity):return Decimal(0)
     if subtype not in FEE_TYPES:return amount
     date=_date(date)
+    if date>DAILY_END:return amount
     if date>=DAILY_START:
-        if date>DAILY_END or amount>0:
+        if amount>0:
             raise SafetyStop('Unsupported regulatory fee receipt date or reversal')
         return _settle_daily_fee(state,activity,date,subtype,amount)
     if amount>=0:return amount
