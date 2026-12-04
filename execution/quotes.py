@@ -24,7 +24,8 @@ def quote_price(quote,now,require_fresh):
 # Daily/upgrade plans: five-minute source timestamp limit (shared-etf-operations).
 # IEX re-stamps a quote only when its top of book changes, so a quiet T-bill ETF
 # (USFR/BIL) is often 1-4 minutes "old" while still current. 30 s here blocked
-# the confirmed WLDU/SPXL exits on 2026-11-18..20. Monthly attempts keep 30 s.
+# the confirmed WLDU/SPXL exits on 2026-11-18..20. Monthly attempts use the same
+# windows since 2026-12-04, when 30 s blocked SAA, EFO and USFR all morning.
 PLANNING_QUOTE_MAX_AGE=300
 # The trend sleeves' T-bill parking ETFs move ~0.01 %/day. BIL's newest IEX quote
 # was 401 s old at 13:20 ET on 2026-11-23; one stale defensive leg aborts the whole
@@ -60,6 +61,17 @@ class QuoteDeferred(RuntimeError):
     """A valid market whose spread is temporarily outside the entry policy."""
 
 
+class QuoteStale(SafetyStop):
+    """IEX has not re-stamped this quote within the allowed window.
+
+    Still a SafetyStop for every caller that does not handle it. The monthly
+    attempt loop treats it as a wait: on 2026-12-04 quiet ETFs (SAA, EFO, USFR,
+    NTSD) were 1 min to 18 h "old" on IEX, and every 5-minute run of the
+    December plan answered HTTP 500 and sent an alert while nothing was wrong
+    with the ledger.
+    """
+
+
 def validate_quote(quote,now=None,max_age=30):
     now=now or dt.datetime.now(dt.timezone.utc)
     if quote.get('source')!='iex':raise SafetyStop('Execution quote source must be IEX')
@@ -68,7 +80,7 @@ def validate_quote(quote,now=None,max_age=30):
         raise SafetyStop('Missing, crossed or zero-depth IEX market')
     try:age=(now-parse_timestamp(quote['t'])).total_seconds()
     except (KeyError,ValueError,TypeError) as exc:raise SafetyStop('Malformed IEX quote timestamp') from exc
-    if age< -5 or age>max_age:raise SafetyStop(f'IEX quote stale ({age:.0f}s)')
+    if age< -5 or age>max_age:raise QuoteStale(f'IEX quote stale ({age:.0f}s)')
     return (bid+ask)/2
 
 
@@ -81,9 +93,9 @@ def execution_price_policy(symbol,side,risk_exit=False,eet_buy_price_policy=_LEG
     return MIDPOINT_PRICE_POLICY
 
 
-def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy_price_policy=_LEGACY_EET_BUY_POLICY):
+def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy_price_policy=_LEGACY_EET_BUY_POLICY,max_age=30):
     from decimal import Decimal,ROUND_DOWN,ROUND_UP
-    mid=validate_quote(quote,now)
+    mid=validate_quote(quote,now,max_age=max_age)
     bid,ask=dec(quote['bp']),dec(quote['ap'])
     policy=execution_price_policy(symbol,side,risk_exit,eet_buy_price_policy)
     if policy==EET_BUY_PRICE_POLICY:

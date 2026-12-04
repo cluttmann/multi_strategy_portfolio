@@ -105,11 +105,23 @@ def test_confirmed_sale_proceeds_fund_same_invocation_without_waiting(confirmed_
     assert store.read()['portfolios']['b']['cash']=='0'
 
 
-def test_unretried_quote_error_remains_visible_until_a_successful_attempt():
-    ex,store,broker,p=fixture(lambda symbol:quote(stamp=(NOW-dt.timedelta(seconds=31)).isoformat()))
-    assert ex.run(p)['status']=='data_error'
-    # A worker arriving before the retry deadline must not announce recovery.
-    assert ex.run()['status']=='data_error'
+def test_quiet_iex_quote_is_a_wait_not_an_incident():
+    # 2026-12-04: SAA/EFO/USFR quotes 1-12 min old, NTSD 18 h. Each 5-minute run
+    # of the December plan answered 500 and alerted. Stale = retry later.
+    ex,store,broker,p=fixture(lambda symbol:quote(stamp=(NOW-dt.timedelta(seconds=301)).isoformat()))
+    result=ex.run(p)
+    assert result['status']=='pending' and not result['errors']
+    intent=store.read()['active']['intents'][0]
+    assert intent['status']=='pending' and intent['reason'].startswith('IEX quote stale')
+    assert not broker.orders
+    assert ex.run()['status']=='pending'
+
+
+def test_monthly_attempt_accepts_the_daily_quote_window():
+    # 31 s stopped every monthly attempt on a quiet ETF; 300 s is the daily rule.
+    ex,store,broker,p=fixture(lambda symbol:quote(stamp=(NOW-dt.timedelta(seconds=240)).isoformat()))
+    ex.run(p)
+    assert broker.orders
 
 
 def test_cash_deferral_bypass_does_not_bypass_quote_retry_deadline():
@@ -376,10 +388,11 @@ def test_slow_claim_write_aborts_before_post_and_is_recoverable():
     original=store.mutate
     def slow_claim(kind,fn):
         result=original(kind,fn)
-        if kind=='monthly_attempt':time[0]+=dt.timedelta(seconds=31)
+        if kind=='monthly_attempt':time[0]+=dt.timedelta(seconds=301)
         return result
     store.mutate=slow_claim
-    assert ex.run(p)['status']=='data_error'
+    # The stale quote is a wait (retried in 5 min), never a submission.
+    assert ex.run(p)['status']=='pending'
     assert broker.submits==0
     assert all(row['never_submitted'] and row['status']=='canceled' for row in store.read()['active']['orders'])
     # Restore a healthy database and advance the scheduled retry.

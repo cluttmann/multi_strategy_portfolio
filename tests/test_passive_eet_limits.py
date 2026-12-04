@@ -128,7 +128,6 @@ def test_partial_and_cancel_time_fills_book_before_reusing_reserved_budget():
 
 @pytest.mark.parametrize('bad_quote',[
     quote('100','110',source='sip'),
-    quote('100','110',stamp=(NOW-dt.timedelta(seconds=31)).isoformat()),
     dict(quote('100','110'),bs=0),
     dict(quote('100','110'),**{'as':0}),
     quote('101','100'),
@@ -142,6 +141,15 @@ def test_bid_cap_still_refuses_invalid_quotes_without_blocking_other_sleeve(bad_
     assert broker.submits==1 and not eet_rows(store)
     assert store.read()['active']['orders'][0]['symbol']=='UBT'
     assert store.read()['active']['intents'][0]['status']=='data_error'
+
+
+def test_stale_eet_quote_waits_without_blocking_other_sleeve():
+    stale=quote('100','110',stamp=(NOW-dt.timedelta(seconds=301)).isoformat())
+    ex,store,broker,plan=passive_fixture(lambda symbol:stale if symbol=='EET' else quote())
+    result=ex.run(plan)
+    assert result['status']=='pending' and not result['errors']
+    assert broker.submits==1 and not eet_rows(store)
+    assert store.read()['active']['orders'][0]['symbol']=='UBT'
 
 
 @pytest.mark.parametrize('unknown',['future-policy',None,False])
