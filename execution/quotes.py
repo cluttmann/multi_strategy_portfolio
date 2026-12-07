@@ -49,6 +49,11 @@ def get_price(bot,api,symbol,env,require_fresh=False):
 
 
 MONTHLY_COLLAR=dec('.015')
+# Free reference feeds. IEX is real time but one venue; delayed_sip is every
+# venue (NBBO) 15 min late. 2026-12-07: EFO IEX 64.93/67.79 (692 s old) vs
+# delayed SIP 67.10/67.23; NTSD IEX 67 h old vs delayed SIP 15 min.
+REFERENCE_SOURCES=frozenset({'iex','delayed_sip'})
+IEX_LIVE_SECONDS=60
 EET_SPREAD_SOFT=dec('.003')
 EET_SPREAD_HARD=dec('.005')
 EET_FIRST_CONCESSION=dec('.001')
@@ -77,7 +82,7 @@ class QuoteStale(SafetyStop):
 def validate_quote(quote,now=None,max_age=30):
     """max_age=None checks shape and timestamp format only, not age."""
     now=now or dt.datetime.now(dt.timezone.utc)
-    if quote.get('source')!='iex':raise SafetyStop('Execution quote source must be IEX')
+    if quote.get('source') not in REFERENCE_SOURCES:raise SafetyStop('Execution quote source must be IEX or delayed SIP')
     bid,ask=dec(quote.get('bp',0)),dec(quote.get('ap',0))
     if bid<=0 or ask<=0 or ask<bid or dec(quote.get('bs',0))<=0 or dec(quote.get('as',0))<=0:
         raise SafetyStop('Missing, crossed or zero-depth IEX market')
@@ -122,18 +127,32 @@ def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy
     raise SafetyStop('Invalid execution side')
 
 
+def _delayed_sip_quote(bot,api,symbol,now):
+    """Best effort: a valid delayed SIP quote, or None on any failure."""
+    try:
+        response=requests.get(f'https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest',
+                              headers=bot.get_auth_headers(api),params={'feed':'delayed_sip'},timeout=(5,20))
+        response.raise_for_status()
+        quote={**response.json()['quote'],'source':'delayed_sip'}
+        validate_quote(quote,now,max_age=None)
+        return quote
+    except Exception:
+        return None
+
+
 def get_quote(bot,api,symbol,env='live',use_cache=True,persist=True,now=None,max_age=None):
-    """Read an actual fresh IEX market; persist=False is a read-only preflight.
+    """Reference quote: the newer of IEX and delayed SIP; persist=False is a read-only preflight.
 
     Quote source and source timestamp are independent of the valuation/SMA cache.
-    A cached SIP quote never satisfies an IEX request. No provider fallback exists.
-    A cached quote is reused only within 30 s; max_age applies to a new download.
+    IEX is required; delayed SIP is best effort and wins only when its
+    timestamp is newer. A cached quote is reused only within 30 s; max_age
+    applies to a new download.
     """
     injected_now=now
     now=now or dt.datetime.now(dt.timezone.utc)
     data=(bot.get_all_market_data(symbol,env) or {}) if use_cache else {}
     cached=data.get('execution_quote')
-    if cached and cached.get('source')=='iex':
+    if cached and cached.get('source') in REFERENCE_SOURCES:
         try:validate_quote(cached,now,max_age=30);return cached
         except SafetyStop:pass
     response=requests.get(f'https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest',
@@ -142,8 +161,16 @@ def get_quote(bot,api,symbol,env='live',use_cache=True,persist=True,now=None,max
     try:quote={**response.json()['quote'],'source':'iex'}
     except (KeyError,TypeError,ValueError) as exc:raise SafetyStop(f'{symbol}: malformed IEX response') from exc
     downloaded_at=injected_now or dt.datetime.now(dt.timezone.utc)
+    sip=_delayed_sip_quote(bot,api,symbol,downloaded_at)
+    try:iex_ok=validate_quote(quote,downloaded_at,max_age=None) is not None
+    except SafetyStop:
+        if sip is None:raise
+        iex_ok=False
+    # A live IEX book (<= 60 s) is real time; anything older is usually a quiet,
+    # wide single-venue book, so the all-venue delayed SIP is the better reference.
+    if sip is not None and (not iex_ok or (downloaded_at-parse_timestamp(quote['t'])).total_seconds()>IEX_LIVE_SECONDS):quote=sip
     validate_quote(quote,downloaded_at,max_age=max_age)
     if persist:
         bot.get_firestore_client().collection(f'market-data-{env}').document(bot.normalize_symbol(symbol)).set(
-            {'execution_quote':quote,'execution_quote_source':'iex','execution_quote_downloaded_at':downloaded_at},merge=True)
+            {'execution_quote':quote,'execution_quote_source':quote['source'],'execution_quote_downloaded_at':downloaded_at},merge=True)
     return quote

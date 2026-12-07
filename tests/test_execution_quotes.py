@@ -83,7 +83,7 @@ def test_tbill_quote_older_than_fifteen_minutes_is_still_a_reference(monkeypatch
 def test_execution_quote_download_has_no_age_stop(monkeypatch):
     from execution.quotes import get_quote
     _serve_iex_quote(monkeypatch,983)
-    assert get_quote(_QuoteBot(),{},'BIL','live')['source']=='iex'
+    assert get_quote(_QuoteBot(),{},'BIL','live')['source'] in ('iex','delayed_sip')
 
 
 def test_daily_planning_refetches_instead_of_reusing_cache_older_than_30s(monkeypatch):
@@ -93,7 +93,7 @@ def test_daily_planning_refetches_instead_of_reusing_cache_older_than_30s(monkey
     old=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=120)).isoformat()
     cached={'bp':'1','ap':'1.001','bs':1,'as':1,'t':old,'source':'iex'}
     assert str(get_price(_QuoteBot(cached),{},'USFR','live',require_fresh=True))=='50.515'
-    assert len(calls)==1
+    assert len(calls)==2  # one IEX and one delayed SIP download, no cache reuse
 
 
 def test_wide_iex_quote_gives_a_capped_limit_not_a_stop():
@@ -107,3 +107,39 @@ def test_wide_iex_quote_gives_a_capped_limit_not_a_stop():
 @pytest.mark.parametrize('stamp',['2026-09-25T19:49:55.978124906Z','2026-09-25T15:49:55.9-04:00'])
 def test_alpaca_fractional_timestamp_precision_on_cloud_python(stamp):
     assert str(quote_price({'bp':111.75,'ap':112.26,'t':stamp},NOW,True))=='112.005'
+
+
+def _serve_two_feeds(monkeypatch,iex_age,sip_age,sip_fails=False):
+    import requests
+    def latest(url,params=None,**kwargs):
+        feed=(params or {}).get('feed')
+        if feed=='delayed_sip' and sip_fails:raise requests.ConnectionError('down')
+        age=iex_age if feed=='iex' else sip_age
+        book=('64.93','67.79') if feed=='iex' else ('67.10','67.23')
+        stamp=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=age)).isoformat()
+        class Response:
+            def raise_for_status(self):pass
+            def json(self):return {'quote':{'bp':book[0],'ap':book[1],'bs':1,'as':1,'t':stamp}}
+        return Response()
+    monkeypatch.setattr(requests,'get',latest)
+
+
+@pytest.mark.parametrize('iex_age',[61,692,1800])
+def test_delayed_sip_replaces_an_iex_quote_older_than_a_minute(monkeypatch,iex_age):
+    # EFO on 2026-12-07: IEX 692 s old and 4.4 % wide, delayed SIP 0.2 % wide.
+    from execution.quotes import get_quote
+    _serve_two_feeds(monkeypatch,iex_age=iex_age,sip_age=900)
+    quote=get_quote(_QuoteBot(),{},'EFO','live')
+    assert quote['source']=='delayed_sip' and quote['bp']=='67.10'
+
+
+def test_fresh_iex_quote_is_kept_over_delayed_sip(monkeypatch):
+    from execution.quotes import get_quote
+    _serve_two_feeds(monkeypatch,iex_age=20,sip_age=900)
+    assert get_quote(_QuoteBot(),{},'EFO','live')['source']=='iex'
+
+
+def test_unavailable_delayed_sip_falls_back_to_iex(monkeypatch):
+    from execution.quotes import get_quote
+    _serve_two_feeds(monkeypatch,iex_age=1800,sip_age=900,sip_fails=True)
+    assert get_quote(_QuoteBot(),{},'EFO','live')['source']=='iex'

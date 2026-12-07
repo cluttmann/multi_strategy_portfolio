@@ -18,8 +18,8 @@ def monthly_ledger_clock(monkeypatch):
 def quote(bid='99.8',ask='100.2',source='iex',stamp=None):
     return {'bp':bid,'ap':ask,'bs':100,'as':100,'t':stamp or NOW.isoformat(),'source':source}
 
-@pytest.mark.parametrize('source',['sip','delayed_sip',None])
-def test_execution_requires_actual_iex_source(source):
+@pytest.mark.parametrize('source',['sip','yahoo',None])
+def test_execution_requires_a_known_reference_source(source):
     with pytest.raises(SafetyStop):validate_quote(quote(source=source),NOW)
 
 def test_execution_rejects_31_second_quote_and_zero_depth():
