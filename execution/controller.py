@@ -5,7 +5,7 @@ import datetime as dt
 from zoneinfo import ZoneInfo
 from .ledger import dec, text, SafetyStop, Ledger, FirestoreStore
 from .broker import AlpacaBroker, Executor
-from .quotes import get_quote, EET_BUY_PRICE_POLICY
+from .quotes import get_quote, planning_max_age, EET_BUY_PRICE_POLICY
 
 VERSION='shared-etf-2026-09-v1'
 ZERO=Decimal(0)
@@ -72,7 +72,7 @@ class Controller:
             raise SafetyStop('Broker account trading blocked')
         self.store=store or FirestoreStore(bot.get_firestore_client(),account['id'],env)
         self.ledger=Ledger(self.store);self.executor=Executor(
-            self.ledger,self.broker,quote_getter=lambda symbol:get_quote(self.bot,self.api,symbol,self.env),
+            self.ledger,self.broker,quote_getter=lambda symbol:get_quote(self.bot,self.api,symbol,self.env,max_age=planning_max_age(symbol)),
             margin_validator=lambda state:self.bot.check_margin_conditions(self.api,env=self.env))
 
     def prices(self,state,extra=None,trading=False):
