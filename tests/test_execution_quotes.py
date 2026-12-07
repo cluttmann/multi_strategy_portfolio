@@ -56,11 +56,12 @@ def test_daily_planning_price_accepts_quiet_etf_within_five_minutes(monkeypatch,
     assert str(get_price(_QuoteBot(),{},'USFR','live',require_fresh=True))=='50.515'
 
 
-def test_daily_planning_price_still_rejects_quote_older_than_five_minutes(monkeypatch):
+@pytest.mark.parametrize('age',[301,67515])
+def test_old_iex_quote_is_a_reference_price_not_a_stop(monkeypatch,age):
+    # 2026-12-07: NTSD's newest IEX quote was 18 h old on a normal trading day.
     from execution.quotes import get_price
-    _serve_iex_quote(monkeypatch,301)
-    with pytest.raises(SafetyStop,match='IEX quote stale'):
-        get_price(_QuoteBot(),{},'WLDU','live',require_fresh=True)
+    _serve_iex_quote(monkeypatch,age)
+    assert str(get_price(_QuoteBot(),{},'WLDU','live',require_fresh=True))=='50.515'
 
 
 @pytest.mark.parametrize('symbol',['USFR','BIL'])
@@ -73,18 +74,16 @@ def test_daily_planning_accepts_tbill_quote_within_fifteen_minutes(monkeypatch,s
 
 
 @pytest.mark.parametrize('symbol',['USFR','BIL'])
-def test_daily_planning_rejects_tbill_quote_older_than_fifteen_minutes(monkeypatch,symbol):
+def test_tbill_quote_older_than_fifteen_minutes_is_still_a_reference(monkeypatch,symbol):
     from execution.quotes import get_price
-    _serve_iex_quote(monkeypatch,901)
-    with pytest.raises(SafetyStop,match='IEX quote stale'):
-        get_price(_QuoteBot(),{},symbol,'live',require_fresh=True)
+    _serve_iex_quote(monkeypatch,983)
+    assert str(get_price(_QuoteBot(),{},symbol,'live',require_fresh=True))=='50.515'
 
 
-def test_monthly_attempt_quote_contract_stays_thirty_seconds_for_tbills(monkeypatch):
+def test_execution_quote_download_has_no_age_stop(monkeypatch):
     from execution.quotes import get_quote
-    _serve_iex_quote(monkeypatch,31)
-    with pytest.raises(SafetyStop,match='IEX quote stale'):
-        get_quote(_QuoteBot(),{},'BIL','live')
+    _serve_iex_quote(monkeypatch,983)
+    assert get_quote(_QuoteBot(),{},'BIL','live')['source']=='iex'
 
 
 def test_daily_planning_refetches_instead_of_reusing_cache_older_than_30s(monkeypatch):
@@ -97,11 +96,12 @@ def test_daily_planning_refetches_instead_of_reusing_cache_older_than_30s(monkey
     assert len(calls)==1
 
 
-def test_monthly_attempt_quote_contract_stays_thirty_seconds(monkeypatch):
-    from execution.quotes import get_quote
-    _serve_iex_quote(monkeypatch,31)
-    with pytest.raises(SafetyStop,match='IEX quote stale'):
-        get_quote(_QuoteBot(),{},'USFR','live')
+def test_wide_iex_quote_gives_a_capped_limit_not_a_stop():
+    from execution.quotes import execution_limit
+    from decimal import Decimal
+    wide={'bp':'66.86','ap':'68.18','bs':1,'as':1,'t':NOW.isoformat(),'source':'iex'}  # EFO 2026-12-04, 2 %
+    assert execution_limit(wide,'EFO','buy',0,NOW)==Decimal('68.53')
+    assert execution_limit(wide,'EFO','sell',0,NOW)==Decimal('66.51')
 
 
 @pytest.mark.parametrize('stamp',['2026-09-25T19:49:55.978124906Z','2026-09-25T15:49:55.9-04:00'])

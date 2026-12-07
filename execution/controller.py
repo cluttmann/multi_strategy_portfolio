@@ -5,7 +5,7 @@ import datetime as dt
 from zoneinfo import ZoneInfo
 from .ledger import dec, text, SafetyStop, Ledger, FirestoreStore
 from .broker import AlpacaBroker, Executor
-from .quotes import get_quote, EET_BUY_PRICE_POLICY
+from .quotes import get_quote, planning_max_age, EET_BUY_PRICE_POLICY
 
 VERSION='shared-etf-2026-09-v1'
 ZERO=Decimal(0)

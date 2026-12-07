@@ -39,14 +39,16 @@ def planning_max_age(symbol):
 
 
 def get_price(bot,api,symbol,env,require_fresh=False):
-    max_age=planning_max_age(symbol)
-    quote=get_quote(bot,api,symbol,env,max_age=max_age)
-    mid=validate_quote(quote,max_age=max_age)
-    if require_fresh and (dec(quote['ap'])-dec(quote['bp']))/mid>dec('.009'):
-        raise SafetyStop(f'{symbol}: quote spread exceeds 0.9%')
-    return mid
+    # Reference price only (2026-12-07, Carl): IEX is one venue and quiet ETFs
+    # show quotes minutes to hours old with 1-2 % spreads while the market is
+    # normal. Orders are limits around this reference and route to the NBBO,
+    # so an old or wide IEX quote no longer stops a plan. require_fresh is
+    # kept for callers; it no longer adds an age or spread stop.
+    quote=get_quote(bot,api,symbol,env,max_age=None)
+    return validate_quote(quote,max_age=None)
 
 
+MONTHLY_COLLAR=dec('.015')
 EET_SPREAD_SOFT=dec('.003')
 EET_SPREAD_HARD=dec('.005')
 EET_FIRST_CONCESSION=dec('.001')
@@ -73,6 +75,7 @@ class QuoteStale(SafetyStop):
 
 
 def validate_quote(quote,now=None,max_age=30):
+    """max_age=None checks shape and timestamp format only, not age."""
     now=now or dt.datetime.now(dt.timezone.utc)
     if quote.get('source')!='iex':raise SafetyStop('Execution quote source must be IEX')
     bid,ask=dec(quote.get('bp',0)),dec(quote.get('ap',0))
@@ -80,7 +83,7 @@ def validate_quote(quote,now=None,max_age=30):
         raise SafetyStop('Missing, crossed or zero-depth IEX market')
     try:age=(now-parse_timestamp(quote['t'])).total_seconds()
     except (KeyError,ValueError,TypeError) as exc:raise SafetyStop('Malformed IEX quote timestamp') from exc
-    if age< -5 or age>max_age:raise QuoteStale(f'IEX quote stale ({age:.0f}s)')
+    if max_age is not None and (age< -5 or age>max_age):raise QuoteStale(f'IEX quote stale ({age:.0f}s)')
     return (bid+ask)/2
 
 
@@ -93,7 +96,7 @@ def execution_price_policy(symbol,side,risk_exit=False,eet_buy_price_policy=_LEG
     return MIDPOINT_PRICE_POLICY
 
 
-def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy_price_policy=_LEGACY_EET_BUY_POLICY,max_age=30):
+def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy_price_policy=_LEGACY_EET_BUY_POLICY,max_age=None):
     from decimal import Decimal,ROUND_DOWN,ROUND_UP
     mid=validate_quote(quote,now,max_age=max_age)
     bid,ask=dec(quote['bp']),dec(quote['ap'])
@@ -106,17 +109,20 @@ def execution_limit(quote,symbol,side,attempt=0,now=None,risk_exit=False,eet_buy
     if symbol=='EET' and not risk_exit:
         if spread>EET_SPREAD_HARD:raise QuoteDeferred('spread_above_hard_limit')
         concession=EET_FIRST_CONCESSION if attempt==0 else EET_LATER_CONCESSION
-    else:
-        if spread>dec('.009'):raise QuoteDeferred('spread_above_hard_limit')
-        concession=dec('.005')
-    # Even below the soft EET spread threshold the concession bound applies.
-    # At .003-.005 the bounded price deliberately rests inside the market.
-    if side=='buy':return min(ask,mid*(1+concession)).quantize(Decimal('.01'),rounding=ROUND_DOWN)
-    if side=='sell':return max(bid,mid*(1-concession)).quantize(Decimal('.01'),rounding=ROUND_UP)
+        # Even below the soft EET spread threshold the concession bound applies.
+        # At .003-.005 the bounded price deliberately rests inside the market.
+        if side=='buy':return min(ask,mid*(1+concession)).quantize(Decimal('.01'),rounding=ROUND_DOWN)
+        if side=='sell':return max(bid,mid*(1-concession)).quantize(Decimal('.01'),rounding=ROUND_UP)
+        raise SafetyStop('Invalid execution side')
+    # Collar (2026-12-07): the IEX midpoint is a reference, not the market.
+    # No spread or age stop; the limit caps the fill at MONTHLY_COLLAR from it,
+    # and the order fills at the NBBO inside that cap.
+    if side=='buy':return (mid*(1+MONTHLY_COLLAR)).quantize(Decimal('.01'),rounding=ROUND_DOWN)
+    if side=='sell':return (mid*(1-MONTHLY_COLLAR)).quantize(Decimal('.01'),rounding=ROUND_UP)
     raise SafetyStop('Invalid execution side')
 
 
-def get_quote(bot,api,symbol,env='live',use_cache=True,persist=True,now=None,max_age=30):
+def get_quote(bot,api,symbol,env='live',use_cache=True,persist=True,now=None,max_age=None):
     """Read an actual fresh IEX market; persist=False is a read-only preflight.
 
     Quote source and source timestamp are independent of the valuation/SMA cache.
@@ -128,7 +134,7 @@ def get_quote(bot,api,symbol,env='live',use_cache=True,persist=True,now=None,max
     data=(bot.get_all_market_data(symbol,env) or {}) if use_cache else {}
     cached=data.get('execution_quote')
     if cached and cached.get('source')=='iex':
-        try:validate_quote(cached,now);return cached
+        try:validate_quote(cached,now,max_age=30);return cached
         except SafetyStop:pass
     response=requests.get(f'https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest',
                           headers=bot.get_auth_headers(api),params={'feed':'iex'},timeout=(5,20))
