@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal, ROUND_DOWN
 from zoneinfo import ZoneInfo
 from .ledger import SafetyStop, dec, text, TERMINAL
-from .quotes import execution_limit, execution_price_policy, validate_quote, QuoteDeferred, EET_SPREAD_SOFT, EET_BUY_PRICE_POLICY
+from .quotes import execution_limit, execution_price_policy, validate_quote, QuoteDeferred, QuoteStale, planning_max_age, EET_SPREAD_SOFT, EET_BUY_PRICE_POLICY
 from .timestamps import parse_timestamp
 
 POLICY='monthly-iex-v1'
@@ -187,6 +187,7 @@ def run_monthly(ex,token):
                 defer(ex,token,intent['id'],'remainder_below_minimum','complete');continue
             try:
                 policy_options={'eet_buy_price_policy':plan['eet_buy_price_policy']} if 'eet_buy_price_policy' in plan else {}
+                max_age=planning_max_age(intent['symbol'])
                 price_policy=execution_price_policy(intent['symbol'],intent['side'],intent.get('risk_exit',False),**policy_options)
                 quantum=Decimal('.000001') if intent.get('fractionable') else Decimal(1)
                 state=ex.ledger.store.read();port=state['portfolios'][intent['strategy']]
@@ -216,7 +217,7 @@ def run_monthly(ex,token):
                         fresh_capacity=max(Decimal(0),dec(account['cash']))+max(Decimal(0),current_cap-used)
                         power=min(power,max(Decimal(0),fresh_capacity-reservations(state['active'])))
                     quote=ex.quote_getter(intent['symbol'])
-                    limit=execution_limit(quote,intent['symbol'],intent['side'],len(rows),ex.now(),intent.get('risk_exit',False),**policy_options)
+                    limit=execution_limit(quote,intent['symbol'],intent['side'],len(rows),ex.now(),intent.get('risk_exit',False),max_age=max_age,**policy_options)
                     qty=(min(left,sleeve,power)/limit).quantize(quantum,rounding=ROUND_DOWN)
                     if qty<=0 or qty*limit<1:
                         # A nonfractional residual too small for one share is a
@@ -227,13 +228,13 @@ def run_monthly(ex,token):
                         continue
                 else:
                     quote=ex.quote_getter(intent['symbol'])
-                    limit=execution_limit(quote,intent['symbol'],intent['side'],len(rows),ex.now(),intent.get('risk_exit',False),**policy_options)
+                    limit=execution_limit(quote,intent['symbol'],intent['side'],len(rows),ex.now(),intent.get('risk_exit',False),max_age=max_age,**policy_options)
                     have=dec(port['positions'].get(intent['symbol'],0))
                     qty=min(left,have)
                     if not intent.get('full_liquidation'):qty=qty.quantize(quantum,rounding=ROUND_DOWN)
                     if qty<=0:defer(ex,token,intent['id'],'remainder_below_minimum','complete');continue
                 def append(state,active):
-                    validate_quote(quote,ex.now())
+                    validate_quote(quote,ex.now(),max_age=max_age)
                     index=len(active['orders'])
                     row={'strategy':intent['strategy'],'symbol':intent['symbol'],'side':intent['side'],
                          'qty':text(qty),'limit_price':text(limit),'intent_id':intent['id'],
@@ -257,7 +258,7 @@ def run_monthly(ex,token):
                 # an orphan planned row with no submission timestamp.
                 index=mutate(ex,token,'monthly_attempt',append)
                 row=ex.ledger.store.read()['active']['orders'][index]
-                try:validate_quote(quote,ex.now())
+                try:validate_quote(quote,ex.now(),max_age=max_age)
                 except SafetyStop:
                     # The POST has definitely not started. Persist that proof so
                     # slow database writes cannot trap this id in ambiguous recovery.
@@ -278,6 +279,9 @@ def run_monthly(ex,token):
                 ex.ledger.record(token,index,order)
                 defer(ex,token,intent['id'],'order_submitted')
             except QuoteDeferred as exc:defer(ex,token,intent['id'],str(exc))
+            # A quiet IEX book is a wait, not an incident: retry in five minutes
+            # without failing the run or alerting. Expiry still ends the plan.
+            except QuoteStale as exc:defer(ex,token,intent['id'],str(exc))
             except Exception as exc:
                 defer(ex,token,intent['id'],str(exc),'data_error')
         ex.recover(token)
