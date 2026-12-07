@@ -18,8 +18,8 @@ def monthly_ledger_clock(monkeypatch):
 def quote(bid='99.8',ask='100.2',source='iex',stamp=None):
     return {'bp':bid,'ap':ask,'bs':100,'as':100,'t':stamp or NOW.isoformat(),'source':source}
 
-@pytest.mark.parametrize('source',['sip','delayed_sip',None])
-def test_execution_requires_actual_iex_source(source):
+@pytest.mark.parametrize('source',['sip','yahoo',None])
+def test_execution_requires_a_known_reference_source(source):
     with pytest.raises(SafetyStop):validate_quote(quote(source=source),NOW)
 
 def test_execution_rejects_31_second_quote_and_zero_depth():
@@ -105,16 +105,13 @@ def test_confirmed_sale_proceeds_fund_same_invocation_without_waiting(confirmed_
     assert store.read()['portfolios']['b']['cash']=='0'
 
 
-def test_quiet_iex_quote_is_a_wait_not_an_incident():
+def test_old_iex_quote_prices_a_capped_order_instead_of_stopping():
     # 2026-12-04: SAA/EFO/USFR quotes 1-12 min old, NTSD 18 h. Each 5-minute run
-    # of the December plan answered 500 and alerted. Stale = retry later.
-    ex,store,broker,p=fixture(lambda symbol:quote(stamp=(NOW-dt.timedelta(seconds=301)).isoformat()))
+    # of the December plan answered 500 and alerted; the plan never traded them.
+    ex,store,broker,p=fixture(lambda symbol:quote(stamp=(NOW-dt.timedelta(hours=18)).isoformat()))
     result=ex.run(p)
     assert result['status']=='pending' and not result['errors']
-    intent=store.read()['active']['intents'][0]
-    assert intent['status']=='pending' and intent['reason'].startswith('IEX quote stale')
-    assert not broker.orders
-    assert ex.run()['status']=='pending'
+    assert broker.orders
 
 
 def test_monthly_attempt_accepts_the_daily_quote_window():
@@ -391,13 +388,10 @@ def test_slow_claim_write_aborts_before_post_and_is_recoverable():
         if kind=='monthly_attempt':time[0]+=dt.timedelta(seconds=301)
         return result
     store.mutate=slow_claim
-    # The stale quote is a wait (retried in 5 min), never a submission.
+    # The quote is only a reference now: a slow claim write still submits once.
     assert ex.run(p)['status']=='pending'
-    assert broker.submits==0
-    assert all(row['never_submitted'] and row['status']=='canceled' for row in store.read()['active']['orders'])
-    # Restore a healthy database and advance the scheduled retry.
-    store.mutate=original;time[0]+=dt.timedelta(minutes=5)
-    assert ex.run(p)['status']=='pending' and broker.submits==2
+    assert broker.submits==2
+    assert not any(row.get('never_submitted') for row in store.read()['active']['orders'])
 
 def test_daily_risk_on_invalidates_obsolete_pending_monthly_sell():
     ex,store,broker,p=fixture();p['metadata']={'a':{}}
@@ -647,8 +641,8 @@ def exhausted_monthly():
         {'id':'buy','strategy':'a','symbol':'UBT','side':'buy','budget':'101.86','fractionable':True}])
     ex.run(p)
     order=next(iter(broker.orders.values()))
-    order.update(filled_qty='1',filled_avg_price='100',status='filled')
-    broker.cash=Decimal(0);broker.qty={'UBT':Decimal(1)}
+    order.update(filled_qty=order['qty'],filled_avg_price=order['limit_price'],status='filled')
+    broker.cash=Decimal(0);broker.qty={'UBT':Decimal(order['qty'])}
     return ex,store,broker,p
 
 
@@ -659,11 +653,12 @@ def test_exhausted_confirmed_funding_closes_with_auditable_shortfall_and_no_rest
     assert store.read()['active'] is None
     assert store.read()['last_completed']['monthly']=='2026-10'
     assert result['run']['shortfalls']==[{'intent_id':'buy','strategy':'a','symbol':'UBT',
-                                       'remaining_budget':'1.86','available_cash':'0'}]
+                                       # whole-cent limit 101.50 leaves a sub-cent qty residue
+                                       'remaining_budget':'1.86006850','available_cash':'0.00006850'}]
     assert result['run']['intents'][0]['budget']=='101.86'
     assert result['run']['intents'][0]['status']=='unfunded'
-    assert Decimal(store.read()['portfolios']['a']['positions']['UBT'])==1
-    assert store.read()['portfolios']['a']['cash']=='0'
+    assert Decimal(store.read()['portfolios']['a']['positions']['UBT'])==Decimal('0.985221')
+    assert store.read()['portfolios']['a']['cash']=='0.00006850'
     assert store.read()['pending_notifications'][result['run']['id']]['status']=='complete_with_shortfall'
     assert ex.run(p)['status']=='already_complete' and broker.submits==1
 

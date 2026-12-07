@@ -408,3 +408,14 @@ def test_unexecuted_exit_alert_silent_when_signal_on(monkeypatch):
     monkeypatch.setattr(main,'trend_signals',lambda cfg:{p:{'on':True} for _,p in cfg['legs']})
     monkeypatch.setattr(main,'send_telegram_message',lambda m:sent.append(m))
     assert main._alert_unexecuted_exits({},'live')==[] and sent==[]
+
+
+def test_monthly_quote_getter_has_no_age_stop(monkeypatch):
+    # 2026-12-07: the getter's 30 s default still rejected EFO (60 s) and USFR
+    # (1772 s) after PR #69. The quote is a reference price; age is no stop.
+    import execution.controller as controller
+    seen={}
+    monkeypatch.setattr(controller,'get_quote',lambda bot,api,symbol,env,max_age=None:seen.__setitem__(symbol,max_age))
+    c,store,broker=controller_fixture()
+    c.executor.quote_getter('EFO');c.executor.quote_getter('USFR')
+    assert seen=={'EFO':None,'USFR':None}

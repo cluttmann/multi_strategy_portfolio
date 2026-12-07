@@ -36,7 +36,7 @@ def test_wide_iex_ask_never_raises_passive_purchase_price(ask):
     assert row['price_reference']=={'source':'iex','kind':'bid','price':'100.001'}
     # The other sleeve uses its original price rule even on a marked plan.
     other=next(row for row in store.read()['active']['orders'] if row['symbol']=='UBT')
-    assert other['limit_price']=='100.20'
+    assert other['limit_price']=='101.50'  # 1.5 % collar around the midpoint
     assert other['price_policy']=='iex-midpoint-v1'
     assert other['price_reference']=={'source':'iex','kind':'midpoint','price':'100.0'}
 
@@ -143,13 +143,12 @@ def test_bid_cap_still_refuses_invalid_quotes_without_blocking_other_sleeve(bad_
     assert store.read()['active']['intents'][0]['status']=='data_error'
 
 
-def test_stale_eet_quote_waits_without_blocking_other_sleeve():
-    stale=quote('100','110',stamp=(NOW-dt.timedelta(seconds=301)).isoformat())
-    ex,store,broker,plan=passive_fixture(lambda symbol:stale if symbol=='EET' else quote())
+def test_old_eet_quote_still_buys_only_at_the_passive_bid_cap():
+    old=quote('100','110',stamp=(NOW-dt.timedelta(seconds=301)).isoformat())
+    ex,store,broker,plan=passive_fixture(lambda symbol:old if symbol=='EET' else quote())
     result=ex.run(plan)
     assert result['status']=='pending' and not result['errors']
-    assert broker.submits==1 and not eet_rows(store)
-    assert store.read()['active']['orders'][0]['symbol']=='UBT'
+    assert Decimal(eet_rows(store)[0]['limit_price'])<=Decimal('100.1')
 
 
 @pytest.mark.parametrize('unknown',['future-policy',None,False])
@@ -263,8 +262,8 @@ def test_price_marker_does_not_change_eet_sell_or_risk_exit_policy(policy):
     # A normal EET sell still defers on the same hard spread threshold.
     with pytest.raises(QuoteDeferred):
         execution_limit(quote('99','101'),'EET','sell',0,NOW,eet_buy_price_policy=policy)
-    # Risk exits keep their independent legacy midpoint/concession rule.
-    assert execution_limit(quote('99.6','100.4'),'EET','sell',0,NOW,True,eet_buy_price_policy=policy)==Decimal('99.60')
+    # Risk exits use the general 1.5 % collar, independent of the EET marker.
+    assert execution_limit(quote('99.6','100.4'),'EET','sell',0,NOW,True,eet_buy_price_policy=policy)==Decimal('98.50')
 
 
 def test_daily_risk_off_cannot_resume_passive_eet_buy_or_reuse_unconfirmed_cash():

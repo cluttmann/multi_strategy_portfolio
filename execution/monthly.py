@@ -187,7 +187,7 @@ def run_monthly(ex,token):
                 defer(ex,token,intent['id'],'remainder_below_minimum','complete');continue
             try:
                 policy_options={'eet_buy_price_policy':plan['eet_buy_price_policy']} if 'eet_buy_price_policy' in plan else {}
-                max_age=planning_max_age(intent['symbol'])
+                max_age=None  # reference quote only, see quotes.execution_limit
                 price_policy=execution_price_policy(intent['symbol'],intent['side'],intent.get('risk_exit',False),**policy_options)
                 quantum=Decimal('.000001') if intent.get('fractionable') else Decimal(1)
                 state=ex.ledger.store.read();port=state['portfolios'][intent['strategy']]
