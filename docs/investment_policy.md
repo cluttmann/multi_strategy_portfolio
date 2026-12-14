@@ -510,7 +510,8 @@ unterschiedlich verhalten sollen.
 
 **Signal:** auf dem **ungehebelten MSCI ACWI in USD**, gerechnet als `IUSQ.XETRA`
 × EURUSD auf der XETRA-Zeitscheibe, nicht auf dem gehebelten ETF. **250-Tage-SMA**
-mit kleinem Rauschband. Bis 2026-10-06 lief das Signal in EUR. Umgestellt wurde
+mit asymmetrischem Band: **raus unter SMA −1 %, rein über SMA +0,5 %** (seit
+2026-12-14, siehe C2). Bis 2026-10-06 lief das Signal in EUR. Umgestellt wurde
 trotz des EUR-gehebelten Produkts, weil das USD-Signal auch hier besser war:
 2013–2026 nach Steuer 12,3 statt 8,3 %. Begründung siehe C1.
 
@@ -543,7 +544,7 @@ Bootstrap-Pfade, nach Steuern ist es ein Gleichstand, weil sie 37 % mehr handelt
 255-Tage-SMA-Strategie.
 
 **Risk-on:** Amundi MSCI World (2x) Leveraged UCITS ETF Acc, `FR0014010HV4`.
-**Signal:** ungehebelter MSCI World **in USD**, gerechnet als `EUNL.XETRA` × EURUSD auf der XETRA-Zeitscheibe, **255-Tage-SMA** (seit 2026-10-06; vorher in EUR, siehe C1).
+**Signal:** ungehebelter MSCI World **in USD**, gerechnet als `EUNL.XETRA` × EURUSD auf der XETRA-Zeitscheibe, **255-Tage-SMA** (seit 2026-10-06; vorher in EUR, siehe C1), asymmetrisches Band **raus unter −1 %, rein über +0,5 %** (seit 2026-12-14, siehe C2).
 **Risk-off:** DBX0AN, `LU0290358497`.
 
 **Altbestände.** Trade Republic enthält noch Positionen aus früheren Ansätzen
@@ -588,6 +589,50 @@ Historie länger als 5 Tage, gilt das als Datenfehler. Der State hat einen eigen
 Schlüssel (`<symbol>_x_EURUSD_FOREX`); der alte EUR-Zustand gilt nie als
 Vorzustand.
 
+### C2. Asymmetrisches Band: raus unter −1 %, rein über +0,5 % (seit 2026-12-14)
+
+Gilt für **beide** EUR-SMA-Alerts (2× ACWI bei Scalable, 2× World bei Trade Republic).
+
+**Die Regel, so wie sie gehandelt wird.** Maßgeblich ist das Signal um **17:20**
+(Telegram-Alert), gehandelt wird bis zum XETRA-Schluss **17:30**.
+
+| Zustand | Signal um 17:20 | Was tun |
+|---|---|---|
+| Investiert (2×-ETF) | mehr als **1 % unter** der SMA | **Verkaufen**, Erlös in DBX0AN |
+| Investiert (2×-ETF) | sonst | Halten, nichts tun |
+| Nicht investiert (DBX0AN) | mehr als **0,5 % über** der SMA | **Kaufen**: DBX0AN verkaufen, 2×-ETF kaufen |
+| Nicht investiert (DBX0AN) | sonst | Warten, nichts tun |
+
+Zwischen −1 % und +0,5 % gilt immer der bisherige Zustand. Jede Telegram-Nachricht
+nennt beide Schwellen als Kurs, das Produkt, den Broker und was zu tun ist.
+
+**Warum.** Backtest 2026-12-14 über alle 64 Kombinationen aus Ausstiegs- und
+Einstiegsband (je 0 / 0,25 / 0,5 / 0,75 / 1 / 1,5 / 2 / 3 %), 1970–2026,
+Live-Fenster, 2×-Produkt mit Real-Produkt-Abschlag, 0,2 % Kosten je Umschichtung,
+deutsche Steuer:
+
+| Regel | ACWI 2× CAGR / MaxDD | World 2× CAGR / MaxDD | Trades/Jahr |
+|---|---|---|---|
+| ±1 % (bis 2026-12-13) | 9,88 % / −54 % | 9,95 % / −59 % | 1,9 |
+| **−1 % / +0,5 %** | 9,75 % / −56 % | **10,45 % / −53 %** | 2,1 |
+| kein Band | 9,46 % / −60 % | 9,57 % / −62 % | 4,3 |
+
+Beim World ist die Regel in 6 von 7 SMA-Fenstern (150–300 Tage), in beiden
+Hälften (1971–98, 1999–2026) und in 94 % der 15-Jahres-Fenster besser als ±1 %.
+Beim ACWI ist sie gleichwertig (−0,1 pp/J am 250-Tage-Fenster, über die Fenster
+im Schnitt leicht positiv). Gewählt wurde **eine** Regel für beide. Ein klares
+Optimum gibt es nicht; die Unterschiede liegen im Rauschen. Belegt ist nur: kein
+oder ein enges symmetrisches Band verdoppelt die Trades und kostet nach Steuer.
+Einschränkung: Die lange Historie läuft auf dem US-Schluss, nicht auf der
+17:30-Zeitscheibe.
+
+**Umsetzung.** `_sma_state_hysteresis` in `main.py`, Job-Parameter `exit_band`
+1.0 und `entry_band` 0.5. Die Hysterese braucht den Zustand **vor** der
+beurteilten Sitzung; er wird als `sma{n}_prior` mitgespeichert, damit der
+Reconcile am Morgen und ein wiederholter 17:20-Lauf nicht auf ihr eigenes
+Ergebnis aufbauen. Der alte Zustand `neutral` gibt es nicht mehr; ohne
+Vorzustand gilt die Zone zwischen den Schwellen als nicht investiert.
+
 #### Ursprüngliche Begründung der XETRA-Zeitscheibe (2026-09-07)
 
 Die Alerts für beide Euro-Produkte (`acwi_eur_sma_*`, `world_eur_sma_*`) laufen
@@ -596,7 +641,7 @@ Die Alerts für beide Euro-Produkte (`acwi_eur_sma_*`, `world_eur_sma_*`) laufen
 
 **Grund:** Gehandelt wird bis 17:30 CET. Um 17:15 sind erst 1,75 von 6,5
 US-Handelsstunden gelaufen; eine Hochrechnung auf 22:00 hätte bei ~60 %
-US-Gewicht eine Unsicherheit von 0,4–0,5 % — die Hälfte des 1-%-Bands. Auf der
+US-Gewicht eine Unsicherheit von 0,4–0,5 % — die Hälfte des damaligen 1-%-Bands. Auf der
 17:30-Scheibe wird nichts geschätzt: Kurs **und** SMA liegen auf derselben
 Zeitscheibe wie die Ausführung.
 

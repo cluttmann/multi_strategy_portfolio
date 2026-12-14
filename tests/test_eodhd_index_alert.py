@@ -277,7 +277,7 @@ def test_decisive_initialisiert_und_meldet(monkeypatch, handler_umgebung):
     assert code == 200
     assert resp.get_json()["status"] == "initialised"
     assert len(handler_umgebung["gesendet"]) == 1
-    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "neutral"
+    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "below"
 
 
 def test_decisive_meldet_crossover_und_schreibt_state(monkeypatch, handler_umgebung):
@@ -330,7 +330,7 @@ def test_advisory_schweigt_weit_ausserhalb_des_bands(monkeypatch, handler_umgebu
 
 def test_advisory_warnt_im_band(monkeypatch, handler_umgebung):
     main.save_eodhd_sma_state("IUSQ.XETRA", 255, "above", 110.0, 100.0, env="paper")
-    _setze_live(monkeypatch, 100.4)         # +0,4 % => neutral, also im Band
+    _setze_live(monkeypatch, 99.3)          # -0,7 %: investiert, nah an -1 %
     with main.app.app_context():
         main._handle_eodhd_sma_crossing(
             "IUSQ.XETRA", "ACWI", 255, 1.0, "€", "advisory", "paper")
@@ -338,16 +338,19 @@ def test_advisory_warnt_im_band(monkeypatch, handler_umgebung):
 
 
 def test_reconcile_korrigiert_und_meldet(monkeypatch, handler_umgebung):
-    """Der 17:20-Lauf hat 'above' gespeichert, der echte Schluss ergibt 'neutral'."""
+    """17:20 sagte 'above' (Vorzustand 'below'); der echte Schluss liegt auf der
+    SMA, also unter der Kaufschwelle +0,5 % => bleibt 'below', Korrektur."""
     hist = handler_umgebung["hist"] + [(TODAY, 100.0)]
     monkeypatch.setattr(main, "fetch_eodhd_eod_series", lambda *a, **k: list(hist))
-    main.save_eodhd_sma_state("IUSQ.XETRA", 255, "above", 110.0, 100.0, env="paper")
+    main.save_eodhd_sma_state("IUSQ.XETRA", 255, "above", 110.0, 100.0, env="paper",
+                              session=TODAY, prior="below")
     with main.app.app_context():
         resp, _ = main._handle_eodhd_sma_crossing(
             "IUSQ.XETRA", "ACWI", 255, 1.0, "€", "reconcile", "paper")
     assert resp.get_json()["status"] == "reconciled"
     assert "Korrektur" in handler_umgebung["gesendet"][0]
-    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "neutral"
+    assert "VERKAUFEN" in handler_umgebung["gesendet"][0]
+    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "below"
 
 
 def test_unbekannte_rolle_wirft(monkeypatch, handler_umgebung):
@@ -422,12 +425,13 @@ def _bis(tag, schluss=100.0):
 
 
 def test_reconcile_morgens_nimmt_die_sitzung_von_gestern(monkeypatch, handler_umgebung):
-    main.save_eodhd_sma_state("IUSQ.XETRA", 255, "above", 110.0, 100.0, env="paper")
+    main.save_eodhd_sma_state("IUSQ.XETRA", 255, "above", 110.0, 100.0, env="paper",
+                              session="2026-09-07", prior="below")
     resp, code = _reconcile_um(monkeypatch, _bis("2026-09-07"), "2026-09-08T05:30:00")
     j = resp.get_json()
     assert code == 200 and j["status"] == "reconciled"
     assert "XETRA-Schluss 2026-09-07" in handler_umgebung["gesendet"][0]
-    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "neutral"
+    assert main.get_eodhd_sma_state("IUSQ.XETRA", 255, env="paper") == "below"
     assert main.get_eodhd_sma_session("IUSQ.XETRA", 255, env="paper") == "2026-09-07"
 
 
@@ -536,7 +540,7 @@ def test_initialisierung_geht_nur_privat(monkeypatch, kanal_umgebung):
 
 def test_vorwarnung_geht_nur_privat(monkeypatch, kanal_umgebung):
     main.save_eodhd_sma_state("IUSQ.XETRA", 250, "above", 110.0, 100.0, env="paper")
-    _setze_live(monkeypatch, 100.4)                     # im Band => advisory
+    _setze_live(monkeypatch, 99.3)                      # nah an -1 % => advisory
     _lauf("advisory")
     assert [z for z, _ in kanal_umgebung] == ["TELEGRAM_CHAT_ID"]
 
@@ -544,7 +548,8 @@ def test_vorwarnung_geht_nur_privat(monkeypatch, kanal_umgebung):
 def test_reconcile_korrektur_geht_nur_privat(monkeypatch, handler_umgebung, kanal_umgebung):
     hist = handler_umgebung["hist"] + [(TODAY, 100.0)]
     monkeypatch.setattr(main, "fetch_eodhd_eod_series", lambda *a, **k: list(hist))
-    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "above", 110.0, 100.0, env="paper")
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "above", 110.0, 100.0, env="paper",
+                              session=TODAY, prior="below")
     resp, _ = _lauf("reconcile")
     assert resp.get_json()["status"] == "reconciled"
     assert [z for z, _ in kanal_umgebung] == ["TELEGRAM_CHAT_ID"]
@@ -746,13 +751,14 @@ def test_usd_signal_reconcile_nimmt_schluss_mal_live_fx(monkeypatch, usd_umgebun
     fx = _fx_hist()
     monkeypatch.setattr(main, "fetch_eodhd_eod_series",
                         lambda sym, calendar_days=600: list(fx) if sym == "EURUSD.FOREX" else list(hist))
-    main.save_eodhd_sma_state("EUNL.XETRA_x_EURUSD.FOREX", 255, "above", 1, 1, env="paper")
+    main.save_eodhd_sma_state("EUNL.XETRA_x_EURUSD.FOREX", 255, "above", 1, 1, env="paper",
+                              session=TODAY, prior="below")
     _setze_live_beide(monkeypatch, eur=999.0, fx=1.10)    # EUR-Live darf im Reconcile nicht zaehlen
     resp, _ = _usd_lauf("reconcile")
     j = resp.get_json()
     assert j["current_price"] == pytest.approx(110.0)
-    assert j["status"] == "reconciled"                    # 110 == SMA => neutral
-    assert main.get_eodhd_sma_state("EUNL.XETRA_x_EURUSD.FOREX", 255, env="paper") == "neutral"
+    assert j["status"] == "reconciled"                    # 110 == SMA, Vorzustand below
+    assert main.get_eodhd_sma_state("EUNL.XETRA_x_EURUSD.FOREX", 255, env="paper") == "below"
 
 
 def _usd_reconcile_morgens(monkeypatch, fx):
@@ -799,3 +805,80 @@ def test_ohne_fx_bleibt_alles_beim_alten(monkeypatch, handler_umgebung):
             "IUSQ.XETRA", "ACWI", 255, 1.0, "€", "decisive", "paper")
     assert resp.get_json()["current_price"] == 94.0
     assert "Signal in USD" not in handler_umgebung["gesendet"][0]
+
+
+
+# ── Asymmetrisches Band (seit 2026-12-14): raus unter -1 %, rein ueber +0,5 % ──
+
+@pytest.mark.parametrize("diff,basis,erwartet", [
+    (-1.01, "above", "below"), (-0.99, "above", "above"), (0.4, "above", "above"),
+    (0.49, "below", "below"), (0.51, "below", "above"), (-0.5, "below", "below"),
+    (0.0, None, "below"), (0.0, "neutral", "below"), (0.6, None, "above"),
+    (-1.5, None, "below"),
+])
+def test_hysterese(diff, basis, erwartet):
+    assert main._sma_state_hysteresis(diff, basis, 1.0, 0.5) == erwartet
+
+
+def _decisive(**kw):
+    with main.app.app_context():
+        return main._handle_eodhd_sma_crossing(
+            "IUSQ.XETRA", "MSCI ACWI", 250, 1.0, "$", "decisive", "paper",
+            product="Scalable MSCI AC World 2× (LU3386643970)",
+            risk_off_product="DBX0AN", broker="Scalable", **kw)
+
+
+def test_kauf_erst_ueber_plus_halb_prozent(monkeypatch, handler_umgebung):
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "below", 1, 1, env="paper", session="2026-09-04")
+    _setze_live(monkeypatch, 100.4)          # +0,4 %: unter der Kaufschwelle
+    assert _decisive()[0].get_json()["status"] == "below_no_change"
+    _setze_live(monkeypatch, 100.6)          # +0,6 %: Kauf
+    resp, _ = _decisive()
+    j = resp.get_json()
+    assert j["status"] == "crossover_above"
+    text = handler_umgebung["gesendet"][-1]
+    assert "KAUFEN" in text and "Scalable MSCI AC World 2×" in text and "bei Scalable" in text
+    assert "Wieder verkaufen erst, wenn es um 17:20 unter" in text
+    assert j["entry_price"] == pytest.approx(100.5, abs=0.01)
+
+
+def test_verkauf_erst_unter_minus_ein_prozent(monkeypatch, handler_umgebung):
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "above", 1, 1, env="paper", session="2026-09-04")
+    _setze_live(monkeypatch, 99.2)           # -0,8 %: bleibt investiert
+    assert _decisive()[0].get_json()["status"] == "above_no_change"
+    _setze_live(monkeypatch, 98.8)           # -1,2 %: Verkauf
+    resp, _ = _decisive()
+    assert resp.get_json()["status"] == "crossover_below"
+    text = handler_umgebung["gesendet"][-1]
+    assert "VERKAUFEN" in text and "Erlös in DBX0AN" in text
+    assert "Wieder kaufen erst, wenn es um 17:20 über" in text and "Regel:" in text
+
+
+def test_wiederholter_decisive_baut_auf_dem_vorzustand_auf(monkeypatch, handler_umgebung):
+    """Laeuft decisive an einem Tag zweimal, darf der zweite Lauf nicht auf dem
+    Ergebnis des ersten aufbauen: sonst klebt ein 'above' bei +0,2 % fest."""
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "below", 1, 1, env="paper", session="2026-09-04")
+    _setze_live(monkeypatch, 100.6)
+    _decisive()
+    assert main.get_eodhd_sma_prior("IUSQ.XETRA", 250, env="paper") == "below"
+    _setze_live(monkeypatch, 100.2)          # zweiter Lauf: unter +0,5 %
+    resp, _ = _decisive()
+    assert resp.get_json()["current_state"] == "below"
+
+
+def test_vorwarnung_wenn_um_1720_ein_handel_droht(monkeypatch, handler_umgebung):
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "below", 1, 1, env="paper", session="2026-09-04")
+    _setze_live(monkeypatch, 100.7)
+    with main.app.app_context():
+        main._handle_eodhd_sma_crossing("IUSQ.XETRA", "MSCI ACWI", 250, 1.0, "$", "advisory", "paper")
+    text = handler_umgebung["gesendet"][0]
+    assert "Vorwarnung" in text and "KAUFEN" in text and "Noch nicht handeln" in text
+    assert main.get_eodhd_sma_state("IUSQ.XETRA", 250, env="paper") == "below"
+
+
+def test_vorwarnung_schweigt_fern_der_schwelle(monkeypatch, handler_umgebung):
+    main.save_eodhd_sma_state("IUSQ.XETRA", 250, "below", 1, 1, env="paper", session="2026-09-04")
+    _setze_live(monkeypatch, 97.0)
+    with main.app.app_context():
+        main._handle_eodhd_sma_crossing("IUSQ.XETRA", "MSCI ACWI", 250, 1.0, "$", "advisory", "paper")
+    assert handler_umgebung["gesendet"] == []

@@ -617,8 +617,14 @@ The project includes a unified index alert system that monitors multiple indices
 - **Schedule**: Every hour during trading hours (9:15 AM - 3:15 PM)
 - **Purpose**: Track trend changes and potential market direction shifts
 
+#### **3. EUR SMA alerts for the 2× ACWI (Scalable) and 2× World (Trade Republic)**
+- **Signal**: unleveraged MSCI ACWI / World in USD (`IUSQ.XETRA` / `EUNL.XETRA` × EURUSD), 250 / 255-day SMA, on the 17:30 XETRA slice (EODHD)
+- **Rule (since 2026-12-14)**: sell when the signal at 17:20 is more than **1 % below** the SMA; buy back only when it is more than **0.5 % above**; in between keep the current state. Backtest and rationale: `docs/investment_policy.md` section C2
+- **Runs**: `advisory` 15:00–17:00 (warning, no state), `decisive` 17:20 (trade alert, also posted to the ACWI channel), `reconcile` 07:30 next morning (checks the real close)
+- **Messages** say what to sell and buy, at which broker, why, and at which price the next trade would come
+
 ### **Alert Configuration:**
-- **Noise Threshold**: 1% minimum deviation to avoid excessive notifications
+- **Noise Threshold** (Alpaca alerts): 1% minimum deviation to avoid excessive notifications. The EUR alerts use the asymmetric band above
 - **Emoji Indicators**: 🚀 for above SMA, 📉 for below SMA
 - **Telegram Integration**: All alerts sent to configured Telegram chat
 - **Unified System**: Single Cloud Function handles all alert types with different parameters

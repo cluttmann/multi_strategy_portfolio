@@ -1940,6 +1940,34 @@ def _sma_state_from_diff(diff_percent, noise_threshold):
     return "neutral"
 
 
+# Asymmetrisches Band der EUR-SMA-Alerts (ACWI 2x, World 2x), seit 2026-12-14.
+# Raus, wenn das Signal mehr als 1 % unter der SMA schliesst; wieder rein erst,
+# wenn es mehr als 0,5 % darueber schliesst; dazwischen gilt der alte Zustand.
+# Backtest 1970-2026 nach Kosten und Steuer (alle 64 Kombinationen 0-3 %):
+# World 2x +0,5 pp/J gegen +-1 %, kleinerer Max-DD, besser in 94 % der
+# 15-Jahres-Fenster; ACWI 2x -0,1 pp/J, also im Rauschen. Eine Regel fuer beide.
+SMA_EXIT_BAND_PCT = 1.0
+SMA_ENTRY_BAND_PCT = 0.5
+
+
+def _sma_state_hysteresis(diff_percent, base_state, exit_band, entry_band):
+    """Zustand mit asymmetrischer Hysterese: 'above' (investiert) / 'below'.
+
+    `base_state` ist der Zustand VOR der beurteilten Sitzung. Ohne Vorzustand
+    (oder mit dem alten 'neutral') gilt die Zone zwischen den Schwellen als
+    'below' - wie im Backtest, der nicht investiert startet.
+    """
+    if diff_percent < -exit_band:
+        return "below"
+    if diff_percent > entry_band:
+        return "above"
+    return base_state if base_state in ("above", "below") else "below"
+
+
+_STATE_TEXT = {"above": "investiert (2×-ETF halten)",
+               "below": "nicht investiert (Geldmarkt halten)"}
+
+
 def _eodhd_sma_series(hist, live_price, period, today_iso):
     """SMA-Fenster fuer advisory/decisive: (period-1) Schlusskurse + Live-Kurs.
 
@@ -2132,8 +2160,15 @@ def get_eodhd_sma_session(index_symbol, sma_period, env="live"):
     return _eodhd_state_field(index_symbol, f"sma{sma_period}_session", env)
 
 
+def get_eodhd_sma_prior(index_symbol, sma_period, env="live"):
+    """Zustand VOR der gespeicherten Sitzung - die Basis der Hysterese, wenn
+    dieselbe Sitzung noch einmal beurteilt wird (decisive-Wiederholung,
+    reconcile am Morgen danach)."""
+    return _eodhd_state_field(index_symbol, f"sma{sma_period}_prior", env)
+
+
 def save_eodhd_sma_state(index_symbol, sma_period, state, price, sma_value,
-                         env="live", session=None):
+                         env="live", session=None, prior=None):
     """Crossing-Zustand schreiben. Legt das Dokument an, falls noetig.
 
     Faengt bewusst keine Exception ab: schlaegt das Schreiben fehl, sieht der
@@ -2146,6 +2181,8 @@ def save_eodhd_sma_state(index_symbol, sma_period, state, price, sma_value,
             "timestamp": datetime.datetime.utcnow()}
     if session:
         data[f"sma{sma_period}_session"] = session
+    if prior:
+        data[f"sma{sma_period}_prior"] = prior
     (get_firestore_client()
      .collection(f"index-alert-state-{env}")
      .document(normalize_symbol(index_symbol))
@@ -2153,14 +2190,22 @@ def save_eodhd_sma_state(index_symbol, sma_period, state, price, sma_value,
 
 
 def _handle_eodhd_sma_crossing(index_symbol, index_name, sma_period,
-                               noise_threshold, currency_symbol, run_role, env,
-                               public_chat_secret=None, fx_symbol=None):
+                               exit_band, currency_symbol, run_role, env,
+                               public_chat_secret=None, fx_symbol=None,
+                               entry_band=SMA_ENTRY_BAND_PCT, product=None,
+                               risk_off_product=None, broker=None):
     """SMA-Crossing-Alert auf einem EUR-notierten XETRA-Tracker.
 
     Drei Rollen statt der US-Handelszeiten-Logik des Alpaca-Pfads:
       advisory  - Vorwarnung 15:00-17:00, schreibt bewusst KEINEN State
       decisive  - Handelsalarm 17:20, schreibt den State
       reconcile - Abgleich 07:30 auf den echten Schluss der juengsten Sitzung, korrigiert den State
+
+    Band asymmetrisch (seit 2026-12-14): raus unter SMA - `exit_band` %,
+    rein ueber SMA + `entry_band` %, dazwischen bleibt der Zustand. Die
+    Hysterese braucht den Zustand VOR der beurteilten Sitzung; der wird als
+    `sma{n}_prior` mitgespeichert, damit reconcile und eine wiederholte
+    decisive-Sitzung nicht auf ihr eigenes Ergebnis aufbauen.
 
     Mit `fx_symbol` (EURUSD.FOREX = USD je EUR) laeuft das Signal in USD:
     Tracker x Wechselkurs, weiter auf XETRA-Zeitscheibe und XETRA-Kalender, also
@@ -2241,56 +2286,124 @@ def _handle_eodhd_sma_crossing(index_symbol, index_name, sma_period,
 
     sma_value = sum(series) / len(series)
     diff_percent = (current_price / sma_value - 1) * 100
-    current_state = _sma_state_from_diff(diff_percent, noise_threshold)
     previous_state = get_eodhd_sma_state(state_key, sma_period, env=env)
-    trigger = sma_value * (1 - noise_threshold / 100)
+    judged = session if run_role == "reconcile" else today_iso
+    if get_eodhd_sma_session(state_key, sma_period, env=env) == judged:
+        base_state = (get_eodhd_sma_prior(state_key, sma_period, env=env)
+                      or previous_state)
+    else:
+        base_state = previous_state
+    current_state = _sma_state_hysteresis(diff_percent, base_state,
+                                          exit_band, entry_band)
+    exit_line = sma_value * (1 - exit_band / 100)
+    entry_line = sma_value * (1 + entry_band / 100)
+    trigger = exit_line if current_state == "above" else entry_line
+    c = currency_symbol
+    risk_on = product or "den 2×-ETF"
+    risk_off = risk_off_product or "den Geldmarkt-ETF"
+    wo = f" bei {broker}" if broker else ""
 
-    def body(headline):
-        return (f"{headline}\n"
-                f"Kurs: {current_price:.2f} {currency_symbol} ({price_source})\n"
-                f"SMA{sma_period}: {sma_value:.2f} {currency_symbol} "
-                f"({diff_percent:+.2f} %)\n"
-                f"Ausstiegslinie (SMA -{noise_threshold:.1f} %): "
-                f"{trigger:.2f} {currency_symbol} "
-                f"({(trigger / current_price - 1) * 100:+.2f} % vom Kurs)"
+    def de(x, nachkomma=2, vorzeichen=False):
+        t = f"{x:{'+' if vorzeichen else ''}.{nachkomma}f}".replace(".", ",")
+        return t.replace("-", "−")
+
+    def prozent(x):
+        """Band-Prozent ohne ueberfluessige Nullen: 1 / 0,5."""
+        return f"{x:g}".replace(".", ",")
+
+    lage = (f"{de(abs(diff_percent))} % {'unter' if diff_percent < 0 else 'über'} "
+            f"dem {sma_period}-Tage-Schnitt")
+
+    def zahlen():
+        return (f"Signal: {de(current_price)} {c} ({price_source})\n"
+                f"SMA{sma_period}: {de(sma_value)} {c} → Abstand "
+                f"{de(diff_percent, vorzeichen=True)} %\n"
+                f"Verkaufsschwelle (SMA −{prozent(exit_band)} %): {de(exit_line)} {c}\n"
+                f"Kaufschwelle (SMA +{prozent(entry_band)} %): {de(entry_line)} {c}"
                 f"{fx_line}")
+
+    regel = (f"Regel: verkaufen, wenn das Signal um 17:20 mehr als "
+             f"{prozent(exit_band)} % unter dem {sma_period}-Tage-Schnitt liegt; "
+             f"wieder kaufen erst, wenn es mehr als {prozent(entry_band)} % darüber "
+             f"liegt; dazwischen nichts tun. Warum so: Das kleinere Einstiegsband "
+             f"bringt dich nach einem Abverkauf früher wieder rein; im Backtest "
+             f"1970–2026 nach Steuer beim World besser, beim ACWI gleichwertig.")
+
+    def handeln(state, frist):
+        if state == "below":
+            return (f"📉 VERKAUFEN – {index_name}\n"
+                    f"{frist}: {risk_on}{wo} verkaufen, Erlös in {risk_off}.\n"
+                    f"Warum: Das Signal liegt {lage}, also unter der "
+                    f"Verkaufsschwelle (−{prozent(exit_band)} %).\n"
+                    f"Wieder kaufen erst, wenn es um 17:20 über {de(entry_line)} {c} "
+                    f"liegt (SMA +{prozent(entry_band)} %).")
+        return (f"🚀 KAUFEN – {index_name}\n"
+                f"{frist}: {risk_off}{wo} verkaufen, {risk_on} kaufen.\n"
+                f"Warum: Das Signal liegt {lage}, also über der "
+                f"Kaufschwelle (+{prozent(entry_band)} %).\n"
+                f"Wieder verkaufen erst, wenn es um 17:20 unter {de(exit_line)} {c} "
+                f"liegt (SMA −{prozent(exit_band)} %).")
+
+    def nachricht(kopf):
+        return f"{kopf}\n\n{zahlen()}\n\n{regel}"
 
     message, status = None, f"{current_state}_no_change"
 
     if run_role == "advisory":
-        # Meldet nur, wenn es eng wird oder das Vorzeichen gegen den letzten
-        # Tagesschluss kippt. Schreibt bewusst keinen State: ein am Band
-        # zitternder Intraday-Kurs wuerde sonst Whipsaw-Alerts erzeugen, die
-        # der Backtest nie hatte - der schaut nur auf Schlusskurse.
-        if current_state == "neutral" or (previous_state
-                                          and current_state != previous_state):
-            message = body(f"⚠️ {index_name} Vorwarnung (SMA{sma_period}) - "
-                           f"Handelsschluss XETRA 17:30 CET")
+        # Meldet nur, wenn um 17:20 ein Handel droht oder die Schwelle nah ist.
+        # Schreibt bewusst keinen State: ein an der Schwelle zitternder
+        # Intraday-Kurs wuerde sonst Whipsaw-Alerts erzeugen, die der
+        # Backtest nie hatte - der schaut nur auf Schlusskurse.
+        held = base_state if base_state in ("above", "below") else current_state
+        nah = (diff_percent < -exit_band + 0.5 if held == "above"
+               else diff_percent > entry_band - 0.5)
+        if current_state != held:
+            tun = "VERKAUFEN" if current_state == "below" else "KAUFEN"
+            message = nachricht(
+                f"⚠️ Vorwarnung {index_name}: Stand jetzt heißt es um 17:20 {tun}.\n"
+                f"Noch nicht handeln – es zählt der Kurs um 17:20 (XETRA-Schluss 17:30).\n"
+                f"Aktuell: {_STATE_TEXT[held]}.")
+            status = "advisory"
+        elif nah:
+            if held == "above":
+                wann = (f"Verkaufen nur, wenn das Signal um 17:20 unter "
+                        f"{de(exit_line)} {c} liegt")
+            else:
+                wann = (f"Kaufen nur, wenn das Signal um 17:20 über "
+                        f"{de(entry_line)} {c} liegt")
+            message = nachricht(
+                f"⚠️ Vorwarnung {index_name}: nah an der Schwelle, noch kein Handel.\n"
+                f"{wann}. Aktuell: {_STATE_TEXT[held]}.")
             status = "advisory"
 
     elif run_role == "decisive":
-        if previous_state is None:
-            message = body(f"🆕 {index_name}: Alert initialisiert "
-                           f"(SMA{sma_period}) - Zustand {current_state.upper()}")
+        if previous_state not in ("above", "below"):
+            message = nachricht(
+                f"🆕 {index_name}: Alert (neu) gestartet – Zustand "
+                f"{_STATE_TEXT[current_state]}.")
             status = "initialised"
         elif previous_state != current_state:
-            emoji = {"above": "🚀", "below": "📉", "neutral": "📊"}[current_state]
-            message = body(f"{emoji} {index_name}: SMA{sma_period} "
-                           f"{previous_state.upper()} -> {current_state.upper()} "
-                           f"- noch bis 17:30 CET handelbar")
+            message = nachricht(handeln(current_state, "Heute bis 17:30 CET"))
             status = f"crossover_{current_state}"
         save_eodhd_sma_state(state_key, sma_period, current_state,
                              current_price, sma_value, env=env,
-                             session=today_iso)
+                             session=today_iso, prior=base_state)
 
     else:  # reconcile
-        if previous_state != current_state:
-            message = body(f"🔁 {index_name}: Korrektur nach Schlusskurs "
-                           f"(SMA{sma_period}) - {previous_state} -> {current_state}")
+        if previous_state not in ("above", "below"):
+            message = nachricht(
+                f"🆕 {index_name}: Alert (neu) gestartet auf dem Schluss vom "
+                f"{session} – Zustand {_STATE_TEXT[current_state]}.")
+            status = "initialised"
+        elif previous_state != current_state:
+            message = nachricht(
+                f"🔁 Korrektur {index_name}: Der echte XETRA-Schluss vom {session} "
+                f"ergibt ein anderes Signal als die Meldung um 17:20.\n\n"
+                + handeln(current_state, "Heute bis 17:30 CET"))
             status = "reconciled"
         save_eodhd_sma_state(state_key, sma_period, current_state,
                              current_price, sma_value, env=env,
-                             session=session)
+                             session=session, prior=base_state)
 
     if message:
         send_telegram_message(message)
@@ -2322,6 +2435,8 @@ def _handle_eodhd_sma_crossing(index_symbol, index_name, sma_period,
         "sma_value": sma_value,
         "price_diff_percent": diff_percent,
         "trigger_price": trigger,
+        "exit_price": exit_line,
+        "entry_price": entry_line,
         "previous_state": previous_state,
         "current_state": current_state,
     }), 200
@@ -2388,10 +2503,15 @@ def check_unified_index_alert(request, env=None):
         elif alert_type == "sma_crossing":
             if source == "eodhd":
                 return _handle_eodhd_sma_crossing(
-                    index_symbol, index_name, sma_period, noise_threshold,
+                    index_symbol, index_name, sma_period,
+                    float(request_json.get("exit_band", SMA_EXIT_BAND_PCT)),
                     currency_symbol, run_role, env,
                     public_chat_secret=public_chat_secret,
-                    fx_symbol=request_json.get("fx_symbol"))
+                    fx_symbol=request_json.get("fx_symbol"),
+                    entry_band=float(request_json.get("entry_band", SMA_ENTRY_BAND_PCT)),
+                    product=request_json.get("product"),
+                    risk_off_product=request_json.get("risk_off_product"),
+                    broker=request_json.get("broker"))
 
             # ── Alpaca-Pfad, unveraendert ──────────────────────────────────
             # Handle SMA crossing alerts with crossover detection
@@ -4107,7 +4227,16 @@ if __name__ == "__main__":
                         choices=["advisory", "decisive", "reconcile"],
                         help="index_alert, nur bei --source eodhd")
     parser.add_argument("--sma_period", type=int, default=200)
-    parser.add_argument("--noise_threshold", type=float, default=1.0)
+    parser.add_argument("--noise_threshold", type=float, default=1.0,
+                        help="index_alert, nur --source alpaca: symmetrisches Band")
+    parser.add_argument("--exit_band", type=float, default=1.0,
+                        help="index_alert, --source eodhd: raus unter SMA - x %%")
+    parser.add_argument("--entry_band", type=float, default=0.5,
+                        help="index_alert, --source eodhd: rein ueber SMA + x %%")
+    parser.add_argument("--product", default=None,
+                        help="index_alert, --source eodhd: Risk-on-Produkt im Telegram-Text")
+    parser.add_argument("--risk_off_product", default=None)
+    parser.add_argument("--broker", default=None)
     parser.add_argument("--threshold_percent", type=float, default=30.0)
     parser.add_argument("--public_chat_secret", default=None,
                         help="index_alert: Secret-Name eines zweiten Telegram-Kanals, "
@@ -4131,6 +4260,11 @@ if __name__ == "__main__":
             "run_role": args.run_role,
             "sma_period": args.sma_period,
             "noise_threshold": args.noise_threshold,
+            "exit_band": args.exit_band,
+            "entry_band": args.entry_band,
+            "product": args.product,
+            "risk_off_product": args.risk_off_product,
+            "broker": args.broker,
             "public_chat_secret": args.public_chat_secret,
             "fx_symbol": args.fx_symbol,
             "threshold_percent": args.threshold_percent,

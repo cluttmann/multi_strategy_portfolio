@@ -590,7 +590,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$"}' \
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$"}' \
         || gcloud scheduler jobs create http acwi_eur_sma_advisory \
           --schedule='0 15-17 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -598,7 +598,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$"}'
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
@@ -616,7 +616,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$", "public_chat_secret": "TELEGRAM_CHAT_ID_ACWI"}' \
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$", "public_chat_secret": "TELEGRAM_CHAT_ID_ACWI"}' \
         || gcloud scheduler jobs create http acwi_eur_sma_decisive \
           --schedule='20 17 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -624,7 +624,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$", "public_chat_secret": "TELEGRAM_CHAT_ID_ACWI"}'
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$", "public_chat_secret": "TELEGRAM_CHAT_ID_ACWI"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
@@ -642,7 +642,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$"}' \
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$"}' \
         || gcloud scheduler jobs create http acwi_eur_sma_reconcile \
           --schedule='30 7 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -650,7 +650,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 250, "noise_threshold": 1.0, "currency_symbol": "$"}'
+          --message-body='{"index_symbol": "IUSQ.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI ACWI (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 250, "exit_band": 1.0, "entry_band": 0.5, "product": "Scalable MSCI AC World 2× (LU3386643970)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Scalable", "currency_symbol": "$"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
@@ -668,7 +668,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}' \
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}' \
         || gcloud scheduler jobs create http world_eur_sma_advisory \
           --schedule='0 15-17 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -676,7 +676,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}'
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "advisory", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
@@ -694,7 +694,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}' \
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}' \
         || gcloud scheduler jobs create http world_eur_sma_decisive \
           --schedule='20 17 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -702,7 +702,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}'
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "decisive", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
@@ -720,7 +720,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}' \
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}' \
         || gcloud scheduler jobs create http world_eur_sma_reconcile \
           --schedule='30 7 * * 1-5' \
           --uri='https://europe-west3-trading-436516.cloudfunctions.net/index_alert' \
@@ -728,7 +728,7 @@ steps:
           --time-zone='Europe/Berlin' \
           --location='europe-west3' \
           --oidc-service-account-email='1098661711782-compute@developer.gserviceaccount.com' \
-          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 255, "noise_threshold": 1.0, "currency_symbol": "$"}'
+          --message-body='{"index_symbol": "EUNL.XETRA", "fx_symbol": "EURUSD.FOREX", "index_name": "MSCI World (USD-Signal)", "alert_type": "sma_crossing", "source": "eodhd", "run_role": "reconcile", "sma_period": 255, "exit_band": 1.0, "entry_band": 0.5, "product": "Amundi MSCI World 2× (FR0014010HV4)", "risk_off_product": "Xtrackers EUR Overnight Rate Swap (DBX0AN, LU0290358497)", "broker": "Trade Republic", "currency_symbol": "$"}'
     waitFor:
       - 'deploy-aaa'
       - 'deploy-index-alert'
