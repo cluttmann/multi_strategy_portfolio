@@ -333,3 +333,39 @@ def test_sweep_interest_reversal_or_subcent_stops():
     with pytest.raises(SafetyStop,match='reversed'):sync_activities(l,t,[_sweep(qty='0.10')])
     with pytest.raises(SafetyStop,match='Invalid sweep'):
         sync_activities(l,t,[dict(_sweep(qty='0.005'),id='swp-2')])
+
+
+def _cgd(aid='cgd-st',sub='STCG',net='1.38'):
+    # 2026-12-11 live: USFR capital gain distribution, booked by Alpaca as CGD.
+    return {'id':aid,'activity_type':'CGD','activity_sub_type':sub,'symbol':'USFR','net_amount':net,
+            'qty':None,'per_share_amount':'0.02274','date':'2026-12-11','status':'executed'}
+
+def test_capital_gain_distribution_books_to_reserve_once():
+    store=MemoryStore(seeded());l=Ledger(store);t=l.acquire()
+    events=[_cgd(),_cgd('cgd-lt','LTCG','0.08')]
+    sync_activities(l,t,events);sync_activities(l,t,events)
+    assert Decimal(store.read()['portfolios']['reserve']['cash'])==Decimal('101.46')
+    assert not store.read().get('unmodeled_cash_events')
+
+def test_unknown_small_cash_event_books_to_reserve_and_reports():
+    store=MemoryStore(seeded());l=Ledger(store);t=l.acquire()
+    a={'id':'new1','activity_type':'XYZ','net_amount':'2.50','date':'2026-12-14'}
+    sync_activities(l,t,[a]);sync_activities(l,t,[a])
+    s=store.read()
+    assert Decimal(s['portfolios']['reserve']['cash'])==Decimal('102.50')
+    assert [e['id'] for e in s['unmodeled_cash_events']]==['new1']
+    assert 'unmodeled-cash-new1' in s['pending_notifications']
+
+def test_unknown_cash_event_over_caps_or_touching_positions_still_stops():
+    store=MemoryStore(seeded());l=Ledger(store);t=l.acquire()
+    with pytest.raises(SafetyStop,match='Unresolved'):
+        sync_activities(l,t,[{'id':'big','activity_type':'XYZ','net_amount':'10.01','date':'2026-12-14'}])
+    for a in ({'id':'split','activity_type':'SSP','net_amount':'1','date':'2026-12-14'},
+              {'id':'qty','activity_type':'XYZ','net_amount':'1','qty':'3','date':'2026-12-14'},
+              {'id':'ord','activity_type':'XYZ','net_amount':'1','order_id':'o1','date':'2026-12-14'}):
+        with pytest.raises(SafetyStop,match='Unresolved'):sync_activities(l,t,[a])
+    for i in range(5):
+        sync_activities(l,t,[{'id':f'u{i}','activity_type':'XYZ','net_amount':'9.99','date':'2026-12-14'}])
+    with pytest.raises(SafetyStop,match='Unresolved'):
+        sync_activities(l,t,[{'id':'u5','activity_type':'XYZ','net_amount':'0.10','date':'2026-12-14'}])
+    assert Decimal(store.read()['portfolios']['reserve']['cash'])==Decimal('149.95')

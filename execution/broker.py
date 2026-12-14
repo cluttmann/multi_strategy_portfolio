@@ -8,7 +8,7 @@ from .ledger import SafetyStop, dec, text, reconcile_state, TERMINAL
 from .fees import (accrue_regulatory_fees, accrue_account_fees, settle_fee,
                    settle_account_fee, validate_daily_activity_identity)
 from .timestamps import parse_timestamp
-from .drift import absorb_cash_drift
+from .drift import absorb_cash_drift, PER_EVENT_CAP, WINDOW_CAP, WINDOW_DAYS
 
 
 def positions_snapshot(positions):
@@ -91,6 +91,65 @@ def sweep_interest_amount(activity):
     return amount
 
 
+# Named account cash events: dividends, interest, fees, deposits and fund
+# distributions. CGD = capital gain distribution (USFR STCG/LTCG, 2026-12-11):
+# Alpaca books it as CGD, not DIVCGS/DIVCGL, and it stopped every run.
+CASH_EVENT_TYPES={'DIV','INT','FEE','CFEE','CSD','CSW','DIVNRA','DIVFT','DIVTX','DIVCGL','DIVCGS','CGD'}
+
+# Types that move or rename positions. These are never booked as cash.
+POSITION_EVENT_TYPES={'FILL','JNLS','MA','NC','SC','SSO','SSP','SPIN','SPLIT','REORG','ACATS',
+                      'OPASN','OPEXP','OPXRC','OPCA','OPTRD','PTC','PTR'}
+
+
+def _unmodeled_window_total(state,at):
+    """Absolute dollars absorbed without a model in the last WINDOW_DAYS days."""
+    cutoff=parse_timestamp(at)-dt.timedelta(days=WINDOW_DAYS)
+    logs=state.get('cash_adjustments',[])+state.get('unmodeled_cash_events',[])
+    return sum((abs(dec(e['amount'])) for e in logs if parse_timestamp(e['at'])>=cutoff),Decimal(0))
+
+
+def _activity_at(activity):
+    return activity.get('transaction_time') or (activity.get('date','')+'T00:00:00Z')
+
+
+def unmodeled_cash_event(state,activity):
+    """A cash-only activity of a type we have no model for, within the drift caps.
+
+    Every new Alpaca cash shape (sweep interest, fee cycles, CGD) used to stop
+    every sleeve, daily risk exits included, for cents. A cash-only event with
+    no order, no share quantity and no position-changing type belongs to the
+    reserve like any other account cash event. Larger or position-affecting
+    events still stop.
+    """
+    typ=activity.get('activity_type')
+    if not typ or typ in POSITION_EVENT_TYPES or activity.get('order_id'):return False
+    if dec(activity.get('qty') or 0)!=0 or activity.get('net_amount') in (None,''):return False
+    try:amount=dec(activity['net_amount'])
+    except Exception:return False
+    if amount==0 or abs(amount)>PER_EVENT_CAP:return False
+    return _unmodeled_window_total(state,_activity_at(activity))+abs(amount)<=WINDOW_CAP
+
+
+def book_unmodeled_cash_event(state,activity):
+    """Audit and report an unmodeled cash event; the caller books it to the reserve."""
+    amount=dec(activity['net_amount']);at=_activity_at(activity)
+    total=_unmodeled_window_total(state,at)+abs(amount)
+    log=state.setdefault('unmodeled_cash_events',[])
+    log.append({'at':at,'id':activity['id'],'activity_type':activity.get('activity_type'),
+                'activity_sub_type':activity.get('activity_sub_type'),'symbol':activity.get('symbol'),
+                'amount':text(amount),'window_total':text(total)})
+    del log[:-200]
+    key='unmodeled-cash-'+activity['id']
+    state.setdefault('pending_notifications',{})[key]={
+        'run_id':key,'action':'cash-adjustment','period':at[:10],'status':'cash_adjustment',
+        'clean':False,'attempts':0,
+        'message':(f"ℹ️ Unbekannte Alpaca-Buchung ({state['env']}): {activity.get('activity_type')}"
+                   f"/{activity.get('activity_sub_type') or '-'} {activity.get('symbol') or ''} "
+                   f"${amount:.2f} als Kontobuchung in die Reserve gebucht, Trading läuft weiter. "
+                   f"Summe {WINDOW_DAYS} Tage: ${total:.2f} von ${WINDOW_CAP:.2f}.")}
+    return amount
+
+
 def sync_activities(ledger,token,activities,marks=None):
     """Account cash events go to an explicit reserve, never guessed sleeve income.
 
@@ -121,12 +180,13 @@ def sync_activities(ledger,token,activities,marks=None):
             if typ=='FILL':
                 if a.get('order_id') not in owners:
                     raise SafetyStop(f"Unattributed broker fill: {aid}")
-            elif typ in {'DIV','INT','FEE','CFEE','CSD','CSW','DIVNRA','DIVFT','DIVTX','DIVCGL','DIVCGS'}:
+            elif typ in CASH_EVENT_TYPES or unmodeled_cash_event(s,a):
                 # Named account cash events remain in reserve; this is explicit
                 # centralized cash attribution, not fabricated record-date shares.
                 if typ in {'FEE','CFEE'}:amt=settle_fee(s,a)
                 elif sweep:pass
                 elif typ=='INT':amt=settle_account_fee(s,a)
+                elif typ not in CASH_EVENT_TYPES:amt=book_unmodeled_cash_event(s,a)
                 else:amt=dec(a['net_amount'])
                 r=s['portfolios']['reserve']; net=dec(r['cash'])-dec(r['debt'])+amt
                 r['cash']=text(max(Decimal(0),net));r['debt']=text(max(Decimal(0),-net))
